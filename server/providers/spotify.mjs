@@ -13,7 +13,7 @@
  * полноценного стрима Spotify наружу не отдаёт.
  */
 
-import {hasUserSession,userToken,savedTracks} from '../spotify-user.mjs';
+import {hasUserSession,userToken,savedTracks,savedTracksPage} from '../spotify-user.mjs';
 export const id = 'spotify';
 
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
@@ -430,3 +430,21 @@ export async function playlistTracks(playlistId) {
 
 
 export async function likes(limit=100){return (await savedTracks(limit)).map(mapTrack)}
+
+export async function artistCatalog(name,id,cursor) {
+  if (!id) {
+    const found=await apiJson('/search',{q:name,type:'artist',limit:10});
+    id=found.artists?.items?.find(a=>a.name?.toLowerCase()===name.toLowerCase())?.id;
+  }
+  if (!id) return {items:[]};
+  const [releaseOffset,trackOffset]=String(cursor||'0:0').split(':').map(Number);
+  if (![releaseOffset,trackOffset].every(n=>Number.isSafeInteger(n)&&n>=0)) throw Error('Invalid artist cursor');
+  const albums=await apiJson('/artists/'+encodeURIComponent(id)+'/albums',{include_groups:'album,single,appears_on,compilation',limit:1,offset:releaseOffset});
+  const album=albums.items?.[0];
+  if (!album) return {id,items:[]};
+  const tracks=await apiJson('/albums/'+encodeURIComponent(album.id)+'/tracks',{limit:50,offset:trackOffset});
+  return {id,items:tracks.items.filter(t=>t.artists?.some(a=>a.id===id)).map(t=>mapTrack({...t,album})),
+    next:tracks.next?releaseOffset+':'+(trackOffset+tracks.items.length):albums.next?(releaseOffset+1)+':0':null};
+}
+
+export async function likesPage(limit=100,cursor=''){const page=await savedTracksPage(limit,cursor);return {...page,items:page.items.map(t=>({...mapTrack(t),likedAt:t.likedAt}))}};

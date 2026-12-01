@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
+<defs><g id="wing" fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="miter">
+<path d="M160 187Q147 139 120 119Q87 98 12 105Q61 96 73 76Q79 99 108 96Q83 67 7 18Q75 41 111 73Q122 80 105 30Q132 81 148 84Q155 57 145 7Q165 55 158 97Q148 132 160 187Z"/>
+<path d="M149 126Q129 94 98 84Q120 101 128 125Q125 104 149 126ZM144 157Q119 126 79 127Q114 133 112 154Q120 140 144 157ZM94 63Q66 45 44 46Q61 44 58 31Q66 52 94 63Z"/>
+<path d="M158 167Q146 110 127 89M128 94Q105 60 87 52M115 113Q87 112 65 119M78 87Q55 73 37 69" stroke-width=".8"/>
+<path d="M154 107Q131 72 127 46M121 141Q94 134 76 143M65 98Q42 87 22 87" stroke-width=".7"/>
+</g></defs><use href="#wing"/><use href="#wing" transform="translate(320) scale(-1 1)"/>
+<path d="M160 25L163 60L160 75L157 60ZM160 142L164 163L160 196L156 163Z"/></svg>

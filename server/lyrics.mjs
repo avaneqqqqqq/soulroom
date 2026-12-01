@@ -851,25 +851,19 @@ async function firstUsable(tasks) {
     }
   });
 }
+async function lyricsOvh(meta){
+ if(!meta.artist||!meta.title)return null;
+ const data=await fetchJson('https://api.lyrics.ovh/v1/'+encodeURIComponent(meta.artist)+'/'+encodeURIComponent(meta.title),undefined,4500);
+ return typeof data?.lyrics==='string'?normalizeLrclib({plainLyrics:data.lyrics,trackName:meta.title,artistName:meta.artist},'lyrics.ovh'):null;
+}
 async function runLookup(meta) {
-  const primary = await firstUsable([
-    () => lrclibExact(meta), () => neteaseLyrics(meta),
-    () => lrcmuxLyrics(meta), () => kugouDirect(meta),
-  ]);
-  if (primary?.available && primary.synced?.length) return primary;
-  if (primary?.available && searches.getStore()?.controller.signal.aborted) return primary;
-  checkSearch();
-  // Never strip the artist to retry a potentially ambiguous title.
-  const fallback = await firstUsable([
-    () => lrclibSearch(meta), () => geniusLyrics(meta),
-  ]);
-  if (fallback?.available && fallback.synced?.length) return fallback;
-  if (primary?.available) return primary;
-  if (fallback?.available) return fallback;
-  if (primary?.instrumental) return primary;
-  if (fallback?.instrumental) return fallback;
-  const context = searches.getStore();
-  return emptyResult(context?.timedOut ? 'TIMEOUT' : context?.networkFailed ? 'NETWORK' : undefined);
+ const result=await firstUsable([
+  ()=>lrclibExact(meta),()=>neteaseLyrics(meta),()=>lrcmuxLyrics(meta),()=>kugouDirect(meta),
+  ()=>lrclibSearch(meta),()=>geniusLyrics(meta),()=>lyricsOvh(meta)
+ ]);
+ if(result?.available||result?.instrumental)return result;
+ const context=searches.getStore();
+ return emptyResult(context?.timedOut?'TIMEOUT':context?.networkFailed?'NETWORK':undefined);
 }
 export function lookup(rawMeta) {
   const meta = prepare(rawMeta);

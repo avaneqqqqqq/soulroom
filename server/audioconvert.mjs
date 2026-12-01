@@ -35,6 +35,7 @@ function resolveFfmpeg() {
   if (ffmpegPath !== null) return ffmpegPath;
 
   const candidates = [
+    path.join(HERE,'..','build','ffmpeg.exe'),
     // 1) собранное приложение: resources/app.asar.unpacked/node_modules/ffmpeg-static
     path.join(HERE, '..', 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', 'ffmpeg.exe'),
     // 2) рядом с сервером (если распаковали вручную)
@@ -100,7 +101,7 @@ export async function toMp3(input) {
 
     let child;
     try {
-      child = spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide:true });
     } catch {
       resolve(null);
       return;

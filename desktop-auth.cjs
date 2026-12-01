@@ -12,7 +12,7 @@ module.exports=function(mainWindow,port,uiPort=port){
  async function open(source){const old=contexts.get(source);if(old&&!old.win.isDestroyed()){old.win.show();old.win.focus();return {ok:false,error:'already_open',message:'Окно входа уже открыто. Перезагрузи страницу или нажми «Я вошёл — проверить».'}}
   const sourceSession=session.fromPartition('persist:soulroom-'+source);
   let resolve;const result=new Promise(r=>resolve=r);
-  const c={source,session:sourceSession,done:false,saving:false,lastToken:'',status:'Войди в аккаунт. После входа нажми «Я вошёл — проверить».',resolve,popups:new Set()};
+  const c={source,session:sourceSession,done:false,saving:false,lastToken:'',verificationAttempts:0,lastVerification:0,status:'Войди в аккаунт. После входа нажми «Я вошёл — проверить».',resolve,popups:new Set()};
   const area=require('electron').screen.getPrimaryDisplay().workAreaSize;
   c.win=new BrowserWindow({width:Math.min(1120,area.width-60),height:Math.min(850,area.height-60),minWidth:700,minHeight:500,parent:mainWindow,modal:false,show:false,title:'soulroom · '+(source==='yandex'?'Вход в Яндекс.Музыку':'Вход в SoundCloud'),autoHideMenuBar:true,backgroundColor:'#151b17',webPreferences:{preload:path.join(__dirname,'auth-controls.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false}});
   c.view=new WebContentsView({webPreferences:{session:sourceSession,contextIsolation:true,sandbox:true,nodeIntegration:false}});c.win.contentView.addChildView(c.view);
@@ -25,23 +25,29 @@ module.exports=function(mainWindow,port,uiPort=port){
   remote.on('did-fail-load', async (_event, code, _description, url, mainFrame) => {
     if (source !== 'yandex' || !mainFrame || directRetry || ![-130,-111,-118,-101,-102,-105,-109].includes(code) || !trustedHost(url,source)) return;
     directRetry = true;
-    try { await sourceSession.setProxy({mode:'direct'}); if (!remote.isDestroyed()) await remote.loadURL(url); } catch {}
+    try {
+      await sourceSession.setProxy({mode:'direct'});
+      app.configureHostResolver({enableBuiltInResolver:true, secureDnsMode:'automatic',
+        secureDnsServers:['https://1.1.1.1/dns-query','https://8.8.8.8/dns-query']});
+      await sourceSession.clearHostResolverCache();
+      if (!remote.isDestroyed()) await remote.loadURL(url);
+    } catch {update('Не удалось установить прямое соединение с Яндексом. Нажми «Обновить», чтобы повторить.');}
   });
   const cleanup=()=>{clearInterval(c.poller);sourceSession.cookies.removeListener('changed',c.onCookie);sourceSession.webRequest.onBeforeSendHeaders(null);try{if(!remote.isDestroyed())remote.close()}catch{}for(const p of c.popups)if(!p.isDestroyed())p.close();contexts.delete(source)};
 
   async function verify(){
-   if(c.verifying)return {ok:false,pending:true};c.verifying=true;
+   if(c.verifying)return {ok:false,pending:true};c.verifying=true;c.lastVerification=Date.now();c.verificationAttempts++;
    update('Сессия сохранена. Проверяем именно доступ к аккаунту…');
-   try{const r=await fetch(`http://127.0.0.1:${port}/api/status?force=1`,{signal:AbortSignal.timeout(22000)});if(!r.ok)throw Error('status');const d=await r.json(),s=d.sources?.[source];
+   try{const r=await fetch(`http://127.0.0.1:${port}/api/status?force=1&source=${source}`,{signal:AbortSignal.timeout(22000)});if(!r.ok)throw Error('status');const d=await r.json(),s=d.sources?.[source];
     c.verified=!!s?.connected&&(source!=='soundcloud'||s.accountConnected===true);
-    const message=c.verified?'Аккаунт подключён. Можно закрыть это окно.':s?.pending?'Сессия сохранена, но проверка не завершилась из-за сети. Нажми «Я вошёл — проверить» ещё раз.':'Сервис не подтвердил доступ к аккаунту. Заверши вход или попробуй другой способ входа.';
+    const message=c.verified?'Аккаунт подключён. Можно закрыть это окно.':s?.pending?(c.verificationAttempts<3?'Сессия сохранена. Сеть задерживает проверку — повторим автоматически.':'Сессия сохранена, но сеть пока не отвечает. Нажми «Я вошёл — проверить», чтобы повторить.'):'Сервис не подтвердил доступ к аккаунту. Заверши вход или попробуй другой способ входа.';
     update(message);notify(source,{stage:c.verified?'connected':'error',message});return {ok:c.verified,saved:true,message};
    }catch{const message='Сессия сохранена, но сервис пока не ответил. Окно остаётся открытым: повтори проверку.';update(message);notify(source,{stage:'error',message});return {ok:false,saved:true,pending:true,message}}finally{c.verifying=false}
   }
-  async function save(token,cookies){if(c.done||c.saving||!token||token===c.lastToken)return false;c.saving=true;update('Сессия получена. Сохраняем подключение…');try{const payload=source==='yandex'?{source,token}:{source,cookies:JSON.stringify(cookies)};const r=await fetch(`http://127.0.0.1:${port}/api/auth/session`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(8000)});const d=await r.json();if(!r.ok||!d.saved)throw Error('save');c.lastToken=token;const result=await verify();resolve(result);if(!mainWindow.isDestroyed())mainWindow.webContents.send('auth:changed',{source,saved:true});return true}catch{update('Не удалось сохранить сессию. Нажми «Я вошёл — проверить» ещё раз.');notify(source,{stage:'error',message:'Не удалось сохранить сессию'});return false}finally{c.saving=false}}
+  async function save(token,cookies){if(c.done||c.saving||!token||token===c.lastToken)return false;c.saving=true;update('Сессия получена. Сохраняем подключение…');try{const payload=source==='yandex'?{source,token}:{source,cookies:JSON.stringify(cookies)};const r=await fetch(`http://127.0.0.1:${port}/api/auth/session`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(8000)});const d=await r.json();if(!r.ok||!d.saved)throw Error('save');c.lastToken=token;c.verificationAttempts=0;const result=await verify();resolve(result);if(!mainWindow.isDestroyed())mainWindow.webContents.send('auth:changed',{source,saved:true});return true}catch{update('Не удалось сохранить сессию. Нажми «Я вошёл — проверить» ещё раз.');notify(source,{stage:'error',message:'Не удалось сохранить сессию'});return false}finally{c.saving=false}}
   c.check=async(manual=false)=>{if(c.done||c.saving||c.verifying)return {ok:false,pending:true};if(!c.lastToken)update('Проверяем сессию открытого окна…');try{const url=remote.getURL();if(source==='yandex'&&trustedHost(url,source)){const error=oauth.extractError(url);if(error){update(oauth.describeError(error));return {ok:false,pending:true}}const token=oauth.extractToken(url);if(token&&await save(token))return {ok:!!c.verified,saved:true}}
-    if(source==='soundcloud'){const cookies=soundcloudCookies(await sourceSession.cookies.get({})),token=cookies.find(x=>x.name==='oauth_token')?.value;if(token&&await save(token,cookies))return {ok:true}}
-    if(c.lastToken)return manual?verify():{ok:!!c.verified,saved:true};update('Пока не получили данные входа. Заверши вход, затем обнови страницу или нажми «Я вошёл — проверить».');return {ok:false,pending:true}
+    if(source==='soundcloud'){const cookies=soundcloudCookies(await sourceSession.cookies.get({})),token=cookies.find(x=>x.name==='oauth_token')?.value;if(token&&await save(token,cookies))return {ok:!!c.verified,saved:true}}
+    if(c.lastToken)return (manual||!c.verified&&c.verificationAttempts<3&&Date.now()-c.lastVerification>15000)?verify():{ok:!!c.verified,saved:true};update('Пока не получили данные входа. Заверши вход, затем обнови страницу или нажми «Я вошёл — проверить».');return {ok:false,pending:true}
    }catch{update('Не удалось прочитать сессию. Обнови страницу входа и попробуй снова.');return {ok:false,pending:true}}};
   sourceSession.webRequest.onBeforeSendHeaders({urls:['https://api.music.yandex.net/*','https://api.music.yandex.ru/*']},(details,callback)=>{callback({requestHeaders:details.requestHeaders});if(source!=='yandex'||!trustedHost(details.url,source))return;const token=oauth.tokenFromAuthorizationHeader(Object.entries(details.requestHeaders).find(([k])=>k.toLowerCase()==='authorization')?.[1]);if(token)save(token)});
   c.onCookie=(_event,cookie)=>{if(source==='soundcloud'&&soundcloudCookies([cookie]).length)c.check()};sourceSession.cookies.on('changed',c.onCookie);

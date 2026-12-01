@@ -1,6 +1,6 @@
 {
   "name": "soulroom",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Музыка из твоих сервисов в одном пространстве",
@@ -8,9 +8,9 @@
     "start": "node server/index.mjs",
     "desktop": "electron desktop.cjs",
     "test": "node --check dist/app.js && node server/selftest.mjs",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:win": "node tools/ensure-ffmpeg.cjs && electron-builder --win nsis --x64 --publish never",
     "release:win": "node tools/publish-release.cjs",
-    "test:release": "node --test server/player-regressiontest.mjs server/eqtest.mjs server/experiencetest.mjs server/spotify-usertest.mjs server/auth-capturetest.mjs server/auth-sessiontest.mjs server/update-uitest.mjs server/settings-persisttest.mjs server/soundcloudmediatest.mjs server/discovery-cliptest.mjs server/peer-bridgetest.mjs server/ui-integrationtest.cjs server/desktop-porttest.cjs"
+    "test:release": "node --test server/player-regressiontest.mjs server/eqtest.mjs server/experiencetest.mjs server/spotify-usertest.mjs server/auth-capturetest.mjs server/auth-sessiontest.mjs server/update-uitest.mjs server/settings-persisttest.mjs server/soundcloudmediatest.mjs server/discovery-cliptest.mjs server/peer-bridgetest.mjs server/netdirecttest.mjs server/ui-integrationtest.cjs server/desktop-porttest.cjs server/likes-pagingtest.mjs server/favoritestest.mjs server/yandex-dnstest.mjs server/wave-clienttest.mjs server/session-streamtest.mjs server/stream-recoverytest.mjs server/navigationtest.mjs server/translatetest.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
@@ -19,6 +19,7 @@
   "devDependencies": {
     "electron": "^45.3.2",
     "electron-builder": "^26.18.0",
+    "ffmpeg-static": "^5.3.0",
     "jsdom": "^31.0.1"
   },
   "main": "desktop.cjs",
@@ -51,7 +52,10 @@
       "!server/providers/_probe-*",
       "!data/**",
       "!.openai/**",
-      "!.github/**"
+      "!.github/**",
+      "build/ffmpeg.exe",
+      "build/ffmpeg.exe.LICENSE",
+      "build/ffmpeg.exe.README"
     ],
     "win": {
       "target": [
@@ -83,5 +87,8 @@
         "releaseType": "draft"
       }
     ]
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }

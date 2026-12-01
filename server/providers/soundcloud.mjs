@@ -202,7 +202,7 @@ async function httpFetch(url, { method = 'GET', headers = {}, body, timeout = TI
     const timer = setTimeout(() => controller.abort(new DOMException('Body deadline exceeded', 'TimeoutError')), timeout);
     let response;
     try {
-      const dispatcher = proxy.soundcloudDispatcher();
+      const dispatcher = requestUrl === url ? proxy.soundcloudDispatcher() : undefined;
       response = await fetch(requestUrl, { method, headers: requestHeaders, body,
         // Do not follow authenticated redirects to another host (or a public relay).
         redirect: sensitive ? 'error' : 'follow', signal, ...(dispatcher ? { dispatcher } : {}) });
@@ -246,6 +246,8 @@ async function httpFetch(url, { method = 'GET', headers = {}, body, timeout = TI
 }
 async function boundedBody(response, signal, maxBytes) {
   const declared = Number(response.headers.get('content-length') || 0);
+  // fetch decompresses gzip/br, but Content-Length still describes wire bytes.
+  const encoded = !!response.headers.get('content-encoding') && response.headers.get('content-encoding') !== 'identity';
   if (declared > maxBytes) {
     await response.body?.cancel();
     throw fail('NOT_SUPPORTED', 'SoundCloud: ответ превышает лимит буфера');
@@ -266,7 +268,7 @@ async function boundedBody(response, signal, maxBytes) {
       if (size > maxBytes) throw fail('NOT_SUPPORTED', 'SoundCloud: ответ превышает лимит буфера');
       chunks.push(Buffer.from(value));
     }
-    if (declared && declared !== size) throw fail('UPSTREAM', 'SoundCloud: неполный ответ');
+    if (!encoded && declared && declared !== size) throw fail('UPSTREAM', 'SoundCloud: неполный ответ');
     return Buffer.concat(chunks, size);
   } finally {
     signal.removeEventListener('abort', abort);
@@ -586,10 +588,10 @@ export function tokenInfo() {
  *
  * @returns {Promise<boolean>} обновили ли
  */
-async function ensureFreshToken() {
+async function ensureFreshToken(force = false) {
   const token = oauthToken();
   if (!token) return false;
-  if (!sctoken.needsRefresh(token)) return false;
+  if (!force && !sctoken.needsRefresh(token)) return false;
 
   const refresh = refreshToken();
   if (!refresh) return false;
@@ -971,8 +973,13 @@ export async function status() {
   // вход через аккаунт — самый надёжный признак работоспособности
   if (oauthToken()) {
     try {
-      const authorized = await callApi('/me', {}, '');
-      if (authorized.ok) return { connected:true,accountConnected:true,rateLimit:limit };
+      await ensureFreshToken();
+      let authorized = await callApi('/me', {}, '');
+      if(authorized.status===401 && await ensureFreshToken(true))authorized=await callApi('/me',{},'');
+      if (authorized.ok) {
+        const me=parseApiResponse(authorized);
+        if(me?.id) return { connected:true,accountConnected:true,rateLimit:limit };
+      }
       if ([401,403].includes(authorized.status)) return {connected:false,accountConnected:false,error:authorized.status===401?'AUTH_EXPIRED':'AUTH_FORBIDDEN',rateLimit:limit};
     } catch {
       // сеть подвела — пробуем дальше через client_id
@@ -1026,8 +1033,16 @@ export async function sessionUser() {
   }
 }
 
-export async function likes(limit = 100, profileUrl = '') {
-  const size = clampInt(limit, 100, 1, 300);
+export async function likesPage(limit = 100, cursor = '', profileUrl = '') {
+  const size = clampInt(limit, 100, 1, 100);
+  const params={limit:size,linked_partitioning:1};
+  // Only copy the provider's offset, never fetch a client-supplied URL with account credentials.
+  if(cursor)params.offset=String(cursor).slice(0,512);
+  const pageResult=(data,items)=>{
+    let nextCursor=null;
+    try {const next=new URL(data.next_href);if(next.origin===API_ORIGIN)nextCursor=next.searchParams.get('offset')}catch{}
+    return {items,nextCursor};
+  };
   const permanents = [configuredClientId, process.env.SOUNDCLOUD_CLIENT_ID]
     .map((value) => String(value || '').trim())
     .filter(Boolean);
@@ -1039,10 +1054,10 @@ export async function likes(limit = 100, profileUrl = '') {
       if (!me || !me.id) return { items: [], reason: 'SESSION_EXPIRED' };
 
       // правильный путь для api-v2: /users/{id}/likes (а не /me/likes — он 404)
-      const data = await apiJson(`/users/${me.id}/likes`, { limit: size, linked_partitioning: 1 });
+      const data = await apiJson(`/users/${me.id}/likes`, params);
       const collection = Array.isArray(data?.collection) ? data.collection : [];
       const items = collection.map((entry) => entry?.track || entry).filter((raw) => raw && raw.id).map(mapTrack);
-      return { items, me: { id: String(me.id), name: me.username || null } };
+      return {...pageResult(data,items), me: { id: String(me.id), name: me.username || null } };
     } catch (err) {
       console.warn(`[soundcloud] лайки не загрузились: ${(err && err.message) || err}`);
       if (!/HTTP 40[13]/.test(String(err?.message))) return { items: [], reason: 'UPSTREAM' };
@@ -1066,13 +1081,13 @@ export async function likes(limit = 100, profileUrl = '') {
   if (!userId) return { items: [], reason: 'NO_PROFILE' };
 
   try {
-    const data = parseApiResponse(await callApi(`/users/${userId}/likes`, { limit: size, linked_partitioning: 1 }, clientId));
+    const data = parseApiResponse(await callApi(`/users/${userId}/likes`, params, clientId));
     const collection = Array.isArray(data?.collection) ? data.collection : [];
     const items = collection
       .map((entry) => entry?.track || entry)
       .filter((raw) => raw && raw.id)
       .map(mapTrack);
-    return { items };
+    return pageResult(data,items);
   } catch (err) {
     const reason = err?.status === 401 || /HTTP 40[13]/.test(String(err?.message)) ? 'CLIENT_ID_REJECTED' : 'UPSTREAM';
     return { items: [], reason };
@@ -1643,3 +1658,16 @@ export const _debug = {
     };
   },
 };
+
+export async function artistCatalog(name,id,cursor) {
+  if (!id) {
+    const found=await apiJson('/search/users',{q:name,limit:20});
+    id=found.collection?.find(a=>a.username?.toLowerCase()===name.toLowerCase())?.id;
+  }
+  if (!id) return {items:[]};
+  const data=await apiJson('/users/'+encodeURIComponent(id)+'/tracks',{limit:50,linked_partitioning:1,offset:cursor||0});
+  const next=data.next_href?new URL(data.next_href).searchParams.get('offset'):null;
+  return {id,items:(data.collection||[]).map(mapTrack),next};
+}
+
+export async function likes(limit=100,profileUrl=''){const items=[];let cursor='';do{const page=await likesPage(Math.min(100,limit-items.length),cursor,profileUrl);if(page.reason)return {...page,items};items.push(...page.items);if(page.nextCursor===cursor)break;cursor=page.nextCursor}while(cursor&&items.length<limit);return {items:items.slice(0,limit)}}

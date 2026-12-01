@@ -9,3 +9,19 @@ async function exchange(params){const r=await fetch('https://accounts.spotify.co
 export async function completeLogin(params){const state=params.get('state'),attempt=pending.get(state);if(!attempt||attempt.expires<Date.now())throw fail('AUTH_FAILED','Попытка входа истекла или не совпала. Начни вход из soulroom снова.');pending.delete(state);if(params.get('error'))throw fail('AUTH_FAILED','Вход Spotify отменён.');if(!params.get('code'))throw fail('AUTH_FAILED','Spotify не вернул код входа.');const d=await exchange({grant_type:'authorization_code',client_id:attempt.clientId,code:params.get('code'),redirect_uri:attempt.redirect,code_verifier:attempt.verifier});if(!d.refresh_token)throw fail('AUTH_FAILED','Spotify не выдал токен обновления.');store.saveSettings({spotify:{clientId:attempt.clientId,userTokens:{clientId:attempt.clientId,accessToken:d.access_token,refreshToken:d.refresh_token,expiresAt:Date.now()+Number(d.expires_in||3600)*1000,authorizedAt:Date.now(),scope:d.scope||''}}});return {ok:true}}
 export async function userToken(force=false){const cfg=store.loadSettings().spotify||{},saved=cfg.userTokens;if(!saved?.refreshToken)throw fail('NO_TOKEN','Для избранного Spotify войди в личный аккаунт с доступом к библиотеке.');if(!force&&saved.accessToken&&saved.expiresAt>Date.now()+60000)return saved.accessToken;if(!refreshing)refreshing=(async()=>{const d=await exchange({grant_type:'refresh_token',refresh_token:saved.refreshToken,client_id:saved.clientId||cfg.clientId});store.saveSettings({spotify:{userTokens:{...saved,accessToken:d.access_token,refreshToken:d.refresh_token||saved.refreshToken,expiresAt:Date.now()+Number(d.expires_in||3600)*1000}}});return d.access_token})().finally(()=>refreshing=null);return refreshing}
 export async function savedTracks(limit=100){const want=Math.max(1,Math.min(300,Number(limit)||100)),items=[];let token=await userToken();for(let offset=0;offset<want;offset+=50){const url=`https://api.spotify.com/v1/me/tracks?limit=${Math.min(50,want-offset)}&offset=${offset}`;let r=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)});if(r.status===401){token=await userToken(true);r=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)})}if(r.status===403)throw fail('AUTH_FAILED','Spotify не разрешил доступ к сохранённым трекам. Переподключи аккаунт с правом чтения библиотеки.');if(!r.ok)throw fail('UPSTREAM','Spotify не отдал избранное. Попробуй снова.');const d=await r.json();items.push(...(d.items||[]).map(x=>x.track).filter(x=>x?.id));if(!d.next)break}return items.slice(0,want)}
+
+export async function savedTracksPage(limit=100,cursor='') {
+  const size=Math.max(1,Math.min(100,Number(limit)||100));let offset=Math.max(0,Number(cursor)||0),token=await userToken();
+  const items=[];let nextCursor=null,total=0;
+  for(let remaining=size;remaining>0;){
+    const count=Math.min(50,remaining),url='https://api.spotify.com/v1/me/tracks?limit='+count+'&offset='+offset;
+    let r=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)});
+    if(r.status===401){token=await userToken(true);r=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)})}
+    if(!r.ok)throw fail(r.status===403?'AUTH_FAILED':'UPSTREAM','Spotify не отдал избранное. Проверь подключение и повтори загрузку.');
+    const d=await r.json(),rows=d.items||[];total=d.total||0;
+    items.push(...rows.filter(x=>x.track?.id).map(x=>({...x.track,likedAt:x.added_at})));
+    offset+=rows.length;remaining-=rows.length;nextCursor=d.next&&rows.length?String(offset):null;
+    if(!nextCursor)break;
+  }
+  return {items,nextCursor,total};
+}

@@ -5,3 +5,14 @@ node_modules/
 .openai/*.tar.gz
 
 release/
+
+outputs/
+work/
+.env*
+*.pem
+*.pfx
+*.key
+*.dump
+*.backup
+
+build/ffmpeg.exe

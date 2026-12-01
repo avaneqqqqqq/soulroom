@@ -1,0 +1,7 @@
+title = "soulroom secret scanning"
+[extend]
+useDefault = true
+[[allowlists]]
+description = "Public Yandex web-client protocol signing constant; not a user credential"
+regexTarget = "secret"
+regexes = ['''^7tvSmFbyf5hJnIHhCimDDD$''']

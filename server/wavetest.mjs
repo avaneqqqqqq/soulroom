@@ -14,7 +14,7 @@ const context = {
   fs: { existsSync: () => false, mkdirSync() {}, writeFileSync() {} }, path, process,
   store: { log() {}, getHistory: () => [{ track: { id: 'history', artists: ['Artist'] } }], getFeedback: () => [] },
   libraryCache: { loadWave() { diskReads++; return { items: [{ id: 'old' }] }; } },
-  setTimeout(fn, ms) { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; },
+  setTimeout(fn, ms) { const t = setTimeout(() => { timers.delete(t); fn(); }, context.fastDeadline&&ms===7000?8:ms); timers.add(t); if(context.fastDeadline)t.unref=()=>t; return t; },
   clearTimeout(t) { clearTimeout(t); timers.delete(t); },
 };
 vm.runInNewContext(code + '\nthis.api = { bind, readyBatch, prepareWave, getWave, wasSeen };', context);
@@ -40,7 +40,28 @@ try {
   await api.prepareWave(2, station, ['soundcloud']);
   const next = api.readyBatch(key, 2);
   assert.ok(next.items.every((t) => !first.items.some((old) => old.id === t.id)), 'same search results must yield unseen tracks, not repeat the first page');
-  console.log('Wave lifecycle: 11 offline regression checks passed');
+
+  api.bind({yandex:{wave:async()=>({items:tracks.slice(0,2),batchId:'fixture'})}});
+  await api.prepareWave(2,'test:exhausted',['yandex']);
+  api.readyBatch('test:exhausted|yandex',2);
+  const exhausted=await api.prepareWave(2,'test:exhausted',['yandex']);
+  assert.equal(exhausted.items.length,0);
+  assert.equal(exhausted.refilling,true,'an all-duplicate batch is not the end of the recommendation stream');
+  context.fastDeadline=true;
+  let finishLate,calls=0;
+  const late=new Promise(resolve=>finishLate=resolve);
+  api.bind({yandex:{wave:()=>{calls++;return late}}});
+  const lateStation='genre:late-fixture';
+  const delayed=await api.prepareWave(5,lateStation,['yandex']);
+  assert.equal(delayed.perSource[0].late,true);
+  await api.prepareWave(5,lateStation,['yandex']);
+  assert.equal(calls,1,'polling a late source must reuse its active request');
+  finishLate({items:[{...tracks[0],id:'ym:late',source:'yandex'}],batchId:'late-batch'});
+  await new Promise(resolve=>setImmediate(resolve));
+  const delivered=api.readyBatch(lateStation+'|yandex',5);
+  assert.equal(delivered.items.length,1,'late result remains available for the next request');
+  assert.equal(delivered.batchId,'late-batch','late batches retain feedback identity');
+  console.log('Wave lifecycle: normal, concurrent and delayed-source checks passed');
 } finally {
   for (const timer of timers) clearTimeout(timer);
 }

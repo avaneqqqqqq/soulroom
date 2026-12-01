@@ -137,9 +137,14 @@ function seenMap(station) {
 
 function wasSeen(station, id) {
   if (!id) return true;
-  return seenMap(station).has(String(id));
+  const at = seenMap(station).get(String(id));
+  return at !== undefined && Date.now()-at < SEEN_TTL_MS;
 }
 
+function recordingKey(track) {
+  if (!track.title || !track.artists?.length) return null;
+  return 'recording:'+JSON.stringify([track.title,...track.artists].map(v=>String(v).normalize('NFKC').trim().toLowerCase()));
+}
 function markSeen(station, id) {
   const map = seenMap(station);
   map.set(String(id), Date.now());
@@ -156,6 +161,7 @@ function markSeen(station, id) {
 /* ------------------------------------------------------------------ */
 
 const prepared = new Map();   // ключ -> готовый ответ
+const sourcePending = new Map();
 const pending = new Map();     // ключ -> промис сборки (тот же, что в заготовке)
 
 const waveKey = (station, wanted) => `${station}|${wanted.join(',')}`;
@@ -174,10 +180,18 @@ export function readyBatch(key, limit = 20) {
   if (!entry) return null;
   prepared.delete(key);
   const station = String(key).split('|')[0];
-  const fresh = (entry.items || []).filter((track) => track?.id && !wasSeen(station, track.id));
+  const recordings = new Set();
+  const fresh = (entry.items || []).filter(track => {
+    if (!track?.id || wasSeen(station,track.id)) return false;
+    const key = recordingKey(track);
+    if (!key) return true;
+    if (recordings.has(key) || wasSeen(station,key)) return false;
+    recordings.add(key);
+    return true;
+  });
   const items = fresh.slice(0, clampWant(limit));
   if (!items.length) return null;
-  items.forEach((track) => markSeen(station, track.id));
+  items.forEach(track => {markSeen(station,track.id);const key=recordingKey(track);if(key)markSeen(station,key)});
   const rest = fresh.slice(items.length);
   if (rest.length) prepared.set(key, { ...entry, items: rest });
   return { ...entry, items };
@@ -189,7 +203,7 @@ export async function prepareWave(limit = 20, station = DEFAULT_STATION, sources
   const key = waveKey(station, wanted);
   if (prepared.has(key)) return prepared.get(key);
   const result = await startBuild(key, clampWant(limit), station, wanted, options);
-  const items = (result.items || []).filter((track) => track?.id && !wasSeen(station, track.id));
+  const items = (result.items || []).filter((track) => track?.id && !wasSeen(station, track.id) && !(recordingKey(track) && wasSeen(station,recordingKey(track))));
   if (items.length) prepared.set(key, { ...result, items });
   return { ...result, items };
 }
@@ -305,7 +319,7 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
       seen.add(track.id);
       return true;
     }).slice(0, 120);
-    if (items.length) prepared.set(key, { ...old, station, sources: wanted, items });
+    if (items.length) prepared.set(key, { ...result, ...old, station, sources: wanted, items });
   };
 
   let finishWindow;
@@ -313,7 +327,9 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
   let mergeTimer;
   const batches = await Promise.all(
     wanted.map((source) => {
-      const work = (async () => {
+      const sourceKey=waveKey(station,[source]);
+      let work=sourcePending.get(sourceKey);
+      if(!work){work = (async () => {
         if (source === 'yandex') return await yandexBatch(want, station, 1);
         if (source === 'soundcloud') return await soundcloudBatch(want, station);
         if (source === 'spotify') return await spotifyBatch(want, station);
@@ -321,7 +337,7 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
       })().catch((err) => {
         store.log(`[wave] источник ${source} не дал ленту:`, err.message);
         return { source, engine: source, items: [], batchId: null, error: err.code || 'UPSTREAM', message: err.message };
-      });
+      }).finally(()=>{if(sourcePending.get(sourceKey)===work)sourcePending.delete(sourceKey)});sourcePending.set(sourceKey,work)}
 
       let late = false;
       let timer;
@@ -335,7 +351,7 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
       const completed = work.then((result) => {
         clearTimeout(timer);
         if (late) stashLate(result);
-        if (result?.items?.length && wanted.length > 1 && !mergeTimer) mergeTimer = setTimeout(finishWindow,400);
+        if (result?.items?.length && wanted.length > 1 && !mergeTimer) mergeTimer = setTimeout(finishWindow,60);
         return result;
       });
       const cut = mergeWindow.then(() => {
@@ -367,12 +383,12 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
       sources: wanted,
       items: [],
       hint: reason,
-      perSource: batches.filter(Boolean).map((b) => ({ source: b.source, count: b.items.length, error: b.error || null })),
+      perSource: batches.filter(Boolean).map((b) => ({ source: b.source, count: b.items.length, late:!!b.late, error: b.error || null })),
     };
   }
 
   // выкидываем то, что уже показывали, чтобы волна не ходила по кругу
-  let items = interleave(usable, want).filter((track) => !wasSeen(station, track.id));
+  let items = interleave(usable, want).filter((track) => !wasSeen(station, track.id) && !(recordingKey(track) && wasSeen(station,recordingKey(track))));
 
   /*
    * Добор сверх первой порции.
@@ -402,7 +418,7 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
     if (!usableExtra.length) break;
 
     const more = interleave(usableExtra, want - items.length)
-      .filter((track) => track.id && !items.some((item) => item.id === track.id) && !wasSeen(station, track.id));
+      .filter((track) => track.id && !items.some((item) => item.id === track.id) && !wasSeen(station, track.id) && !(recordingKey(track) && wasSeen(station,recordingKey(track))));
     if (!more.length) break;
 
     items = items.concat(more);
@@ -422,7 +438,7 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
       try {
         const altBatch = await yandexBatch(want - items.length, alt, extraRounds);
         const more = (altBatch.items || [])
-          .filter((track) => track.id && !items.some((item) => item.id === track.id) && !wasSeen(station, track.id));
+          .filter((track) => track.id && !items.some((item) => item.id === track.id) && !wasSeen(station, track.id) && !(recordingKey(track) && wasSeen(station,recordingKey(track))));
         if (!more.length) continue;
         items = items.concat(more);
       } catch (err) {
@@ -432,16 +448,6 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
   }
 
   // ничего нового нет — повтор вернём только спустя время, чтобы не было петли
-  if (!items.length) {
-    const map = seenMap(station);
-    const oldest = [...map.values()].sort((a, b) => a - b)[0] || 0;
-    const stale = Date.now() - oldest > 30 * 60 * 1000;
-    if (stale) {
-      map.clear();
-      items = interleave(usable, want);
-    }
-  }
-
   // «источник» в ответе определяем только по тем, кто реально дал треки
   const single = usable.length === 1;
 
@@ -452,7 +458,8 @@ async function buildWave(limit = 20, station = DEFAULT_STATION, sources = null, 
     sources: wanted,
     items,
     hint: hints.length ? hints[0] : null,
-    perSource: batches.filter(Boolean).map((b) => ({ source: b.source, count: b.items.length, error: b.error || null })),
+    refilling: !items.length && usable.some(b=>b.items.length),
+    perSource: batches.filter(Boolean).map((b) => ({ source: b.source, count: b.items.length, late:!!b.late, error: b.error || null })),
   };
 }
 
@@ -484,11 +491,9 @@ function buildEmptyHint(wanted) {
 async function yandexBatch(want, station, rounds) {
   const yandex = deps.yandex;
   if (!yandex) return { source: 'yandex', engine: 'yandex', items: [], error: 'NOT_INSTALLED' };
-  const status = await yandex.status().catch((err) => ({ connected: false, error: err.code || 'UPSTREAM' }));
-  if (!status.connected) {
-    return { source: 'yandex', engine: 'yandex', items: [], error: status.error || 'NO_TOKEN', hint: null };
-  }
-  const result = await yandex.wave(want, station, rounds ? { rounds } : {});
+  // The station request authenticates itself. A separate account probe delays
+  // every batch and can time out before a healthy station is even requested.
+  const result = await yandex.wave(want, station, {rounds,exclude:[...seenMap(station).keys()].filter(id=>id.startsWith('ym:')).map(id=>id.slice(3)).slice(-500)});
   return {
     source: 'yandex',
     engine: 'yandex',
@@ -658,6 +663,7 @@ export async function sendFeedback(event) {
     const result = await deps.yandex
       .feedback({
         type: payload.type,
+        radioSessionId:payload.track?.radioSessionId,
         sourceId: String(payload.track?.sourceId || payload.trackId || '').replace(/^ym:/, ''),
         batchId: payload.batchId,
         position: payload.position,

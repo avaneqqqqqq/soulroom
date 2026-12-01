@@ -8,15 +8,26 @@
  *        прямая ссылка на CDN, при transports=encraw — зашифрованный поток
  *        (AES-128-CTR, ключ приходит в ответе полем key).
  * «Моя волна»: rotor-станция user:onyourwave.
+ *
+ * Сеть: только напрямую. Каждый запрос идёт с явным прямым dispatcher'ом
+ * (server/netdirect.mjs), поэтому ни HTTP_PROXY в окружении, ни прокси из
+ * настроек приложения на Яндекс не влияют. DoH-обход (server/yandex-route.mjs)
+ * к API не применяется — он остался только для обложек и медиа-потоков.
  */
 
-import * as hostSwitch from '../yandexhost.mjs';
 import * as net from '../net.mjs';
+import { directDispatcher } from '../netdirect.mjs';
+import { yandexDispatcher } from '../yandex-dns.mjs';
 import crypto from 'node:crypto';
 
 // Базовый адрес можно переопределить: удобно для своего прокси/зеркала и для
 // тестов, где api.music.yandex.net подменяется локальным мок-сервером.
-const API = (process.env.YANDEX_API_BASE || 'https://api.music.yandex.net').replace(/\/+$/, '');
+// Через запятую можно задать несколько адресов — так тест проверяет перебор
+// хостов, не выходя в интернет.
+const API_BASES = String(process.env.YANDEX_API_BASE || 'https://api.music.yandex.net')
+  .split(',')
+  .map((value) => value.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 const CLIENT_HEADER = 'YandexMusicWebNext/1.0.0';
 // Ключ подписи web-клиента музыкального сервиса (используется открытыми клиентами).
 const SIGN_KEY = '7tvSmFbyf5hJnIHhCimDDD';
@@ -30,9 +41,12 @@ const TIMEOUT = 15000;
  * работали. Теперь каждый запрос перебирает точки сам — если первый хост
  * не ответил, сразу идёт второй, третий. Рабочий запоминается, поэтому
  * обычная работа идёт в один запрос без перебора.
+ *
+ * Отказ хоста — это не только сетевая ошибка: 404, 5xx, HTML вместо JSON,
+ * пустое тело и неразбираемый JSON тоже считаются отказом (см. request()).
  */
 const hosts = net.createHostPool([
-  API,
+  ...API_BASES,
   'https://api.music.yandex.net',
   'https://api.music.yandex.ru',
   'https://music.yandex.ru/api',
@@ -68,13 +82,24 @@ async function request(pathname, { method = 'GET', body, headers = {} } = {}) {
    * Перебираем хосты, пока какой-нибудь не ответит.
    *
    * Внутри пула на каждом хосте две попытки: сеть дёргается, и со второго
-   * раза обычно проходит. Ответы 401/403 — это НЕ сбой сети, а решение
-   * сервиса: такой ответ возвращаем сразу, чтобы вызывающий код сказал
-   * «нужен вход заново», а не «сервис недоступен».
+   * раза обычно проходит.
+   *
+   * Разбор ответа живёт ВНУТРИ перебора, и это принципиально. Раньше JSON
+   * разбирался уже после пула: если хост отвечал 200 с пустым телом или HTML
+   * (так делает живой, но не настроенный прокси) — запрос заканчивался
+   * ошибкой «сервис вернул не-JSON», и на второй хост никто не шёл. Теперь
+   * любой мусорный ответ — это отказ хоста, и пул идёт дальше.
+   *
+   * 401/403 — НЕ сбой сети, а решение сервиса: такой ответ возвращаем сразу,
+   * чтобы вызывающий код сказал «нужен вход заново», а не «сервис недоступен».
    */
-  let res;
+  let result;
   try {
-    res = await hosts.run(async (base) => {
+    result = await hosts.run(async (base, attempt) => {
+      const stationRequest=pathname.startsWith('/rotor/station/') && method==='GET';
+      // Move to the next service host after one failed station attempt rather
+      // than spending two long timeouts on the same stalled connection.
+      if(stationRequest && attempt===2)throw fail('RETRY_SKIPPED','Пробуем следующий адрес станции');
       const response = await fetch(base + pathname, {
         method,
         headers: {
@@ -83,37 +108,48 @@ async function request(pathname, { method = 'GET', body, headers = {} } = {}) {
           ...headers,
         },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(stationRequest ? 4500 : TIMEOUT),
+        // прямой канал: прокси приложения к Яндексу не применяется никогда
+        dispatcher: yandexDispatcher(base + pathname),
       });
 
       // сервер ответил осмысленно — дальше перебирать хосты не нужно
       if (response.status === 401 || response.status === 403) return response;
-      if (response.status === 404 || response.headers.get('content-type')?.includes('text/html') || response.status >= 500) throw fail(`HTTP ${response.status}`, 'сервер ответил ошибкой');
-      return response;
+
+      const type = String(response.headers.get('content-type') || '');
+      if (/text\/html/i.test(type)) throw fail('HTML', `хост вернул страницу вместо JSON (${response.status})`);
+      if (response.status === 404) throw fail('HTTP 404', 'хост не знает такой адрес');
+      if (!response.ok) throw fail(`HTTP ${response.status}`, 'сервер ответил ошибкой');
+
+      const text = await response.text();
+      if (!text.trim()) throw fail('EMPTY', `хост вернул пустой ответ (${response.status})`);
+
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw fail('NOT_JSON', `хост вернул не-JSON: ${text.slice(0, 80).replace(/\s+/g, ' ')}`);
+      }
+      if (!parsed || typeof parsed !== 'object') throw fail('NOT_JSON', 'хост вернул не объект');
+      return parsed;
     });
   } catch (err) {
     lastError = err.code || 'UPSTREAM';
+    /*
+     * Ни один хост не ответил — сбрасываем предпочтение.
+     *
+     * Иначе пул запомнил бы последний рабочий адрес и каждый следующий запрос
+     * снова начинал бы с него; а следующий запрос должен снова попробовать
+     * первый хост — он мог «оживать» через секунду.
+     */
+    if (err.code === 'ALL_HOSTS_FAILED') hosts.reset();
     throw fail('UPSTREAM', `Яндекс.Музыка недоступна: ${err.message}`);
   }
 
-  // 5xx после перебора — честно сообщаем
-  if (res.status >= 500) {
-    const text = await res.text().catch(() => '');
-    throw fail('UPSTREAM', `Яндекс.Музыка ответила ${res.status}: ${text.slice(0, 120)}`);
+  if (result instanceof Response) {
+    throw fail('AUTH_FAILED', `Яндекс.Музыка отклонила токен (${result.status})`);
   }
-
-  const text = await res.text();
-  if (res.status === 401 || res.status === 403) {
-    throw fail('AUTH_FAILED', 'Яндекс.Музыка отклонила токен (401/403)');
-  }
-  if (!res.ok) {
-    throw fail('UPSTREAM', `Яндекс.Музыка ответила ${res.status}: ${text.slice(0, 200)}`);
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw fail('UPSTREAM', 'Яндекс.Музыка вернула не-JSON ответ');
-  }
+  return result;
 }
 
 /** Прямой GET по абсолютному адресу (CDN, без OAuth-заголовков). */
@@ -175,6 +211,15 @@ export function configure(next) {
       cfg.token = token;
       cachedUser = null;
       cachedUid = null;
+      rotorPositions.clear();rotorTails.clear();
+      likesSnapshot = null;
+      /*
+       * Сменился вход — сбрасываем запомненный хост. Пока токен был мёртв,
+       * пул мог «запомнить» хост по 401/403, а после нового входа первым
+       * должен снова пробоваться основной адрес.
+       */
+      hosts.reset();
+      lastError = null;
     }
   }
   if (typeof next.quality === 'string' && ['lq', 'nq', 'lossless'].includes(next.quality)) {
@@ -199,13 +244,21 @@ export async function status() {
     try {
       const data = await request('/account/status');
       const account = data?.result?.account || data?.account || {};
-      cachedUser = account.displayName || account.login || account.uid || 'пользователь';
+      if (!account.uid && !account.login && !account.displayName) throw fail('AUTH_FAILED','Яндекс не подтвердил вход в аккаунт');
+        cachedUser = account.displayName || account.login || account.uid || 'пользователь';
       lastError = null;
       return { connected: true, user: cachedUser };
     } catch (err) {
       lastFailure = err;
       const code = String(err?.code || '');
-      const retryable = code === 'UPSTREAM' || /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN/i.test(String(err?.message || ''));
+      /*
+       * Повторяем только то, что похоже на «сеть не успела»: сам сервис уже
+       * перебрал хосты, так что сюда доходит либо отказ всех адресов, либо
+       * решение сервиса. AUTH_FAILED/NO_TOKEN повторять бессмысленно.
+       */
+      const retryable = code === 'UPSTREAM'
+        && /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|UND_ERR|socket hang up/i
+          .test(String(err?.message || ''));
       if (!retryable || attempt === 3) break;
       await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
     }
@@ -345,8 +398,28 @@ export async function stream(sourceId) {
 /* ------------------------------- ротор ---------------------------------- */
 
 const DEFAULT_STATION = 'user:onyourwave';
+const rotorPositions=new Map();
+const rotorTails=new Map();
 
-export async function wave(limit = 20, station = DEFAULT_STATION, options = {}) {
+const radioSessions=new Map();
+export async function wave(limit=20,station=DEFAULT_STATION,options={}){
+ const want=Math.min(50,Math.max(1,Number(limit)||20));
+ let session=radioSessions.get(station);
+ if(session&&session.token!==cfg.token){radioSessions.delete(station);session=null}
+ if(session?.pending?.length)return {station,batchId:session.batchId,items:session.pending.splice(0,want)};
+ try{
+  const data=await request(session?'/rotor/session/'+encodeURIComponent(session.id)+'/tracks':'/rotor/session/new',{method:'POST',body:session?{queue:session.queue}:{seeds:[station],queue:options.exclude||[],includeTracksInResponse:true}});
+  const result=data?.result||data;
+  if(result.unknownSession||result.terminated){radioSessions.delete(station);return waveLegacy(limit,station,options)}
+  const id=result.radioSessionId||session?.id;
+  if(!id||!Array.isArray(result.sequence))return waveLegacy(limit,station,options);
+  const queue=new Set(session?.queue||[]),items=[];
+  for(const entry of result.sequence){const raw=entry.track||entry;const t=mapTrack(raw);if(!t)continue;const key=String(raw.id);if(!queue.has(key))items.push({...t,radioSessionId:id});queue.add(key)}
+  radioSessions.set(station,{id,queue:[...queue].slice(-1000),token:cfg.token,pending:items.slice(want),batchId:result.batchId||null});
+  return {station,batchId:result.batchId||null,items:items.slice(0,want)};
+ }catch(error){if(['NO_TOKEN','AUTH_FAILED'].includes(error.code))throw error;return waveLegacy(limit,station,options)}
+}
+async function waveLegacy(limit = 20, station = DEFAULT_STATION, options = {}) {
   const want = Math.min(Math.max(Number(limit) || 20, 1), 50);
   const items = [];
   const seen = new Set();
@@ -367,7 +440,10 @@ export async function wave(limit = 20, station = DEFAULT_STATION, options = {}) 
   for (let round = 0; round < maxRounds && items.length < want; round += 1) {
     let data;
     try {
-      data = await request(`/rotor/station/${encodeURIComponent(station)}/tracks?settings2=true`);
+      const query=new URLSearchParams({settings2:'true'});
+      const tail=rotorTails.get(station)||rotorPositions.get(station);
+      if(tail)query.set('queue',tail);
+      data = await request(`/rotor/station/${encodeURIComponent(station)}/tracks?${query}`);
     } catch (err) {
       if (items.length) break;
       throw err;
@@ -377,6 +453,7 @@ export async function wave(limit = 20, station = DEFAULT_STATION, options = {}) 
     batchId = result?.batchId || batchId;
     const sequence = Array.isArray(result?.sequence) ? result.sequence : [];
     if (!sequence.length) break;
+    const tail=sequence.at(-1)?.track?.id;if(tail)rotorTails.set(station,String(tail));
 
     let added = 0;
     for (const step of sequence) {
@@ -414,33 +491,37 @@ async function accountUid() {
  * поэтому нужное количество отрезаем сами, а метаданные дозапрашиваем пачками
  * по 50: большой единый запрос API отвергает (413).
  */
-export async function likes(limit = 100) {
-  const want = Math.min(Math.max(Number(limit) || 100, 1), 300);
+let likesSnapshot = null;
+export async function likesPage(limit = 100, cursor = '') {
+  const size = Math.min(100, Math.max(1, Number(limit) || 100));
+  const offset = Math.max(0, Number(cursor) || 0);
   const uid = await accountUid();
-  const data = await request(`/users/${encodeURIComponent(uid)}/likes/tracks`);
-  const entries = Array.isArray(data?.result?.library?.tracks) ? data.result.library.tracks : [];
-  const ids = entries.slice(0, want).map((entry) => `${entry.id}:${entry.albumId}`);
-
-  const tracks = [];
-  const seen = new Set();
-  for (let i = 0; i < ids.length; i += 50) {
-    const chunk = ids.slice(i, i + 50).join(',');
-    try {
-      const res = await request(`/tracks?trackIds=${encodeURIComponent(chunk)}`);
-      for (const raw of Array.isArray(res?.result) ? res.result : []) {
-        const mapped = mapTrack(raw);
-        if (mapped && !seen.has(mapped.id)) {
-          seen.add(mapped.id);
-          tracks.push(mapped);
-        }
-      }
-    } catch (err) {
-      // одна проблемная пачка не должна обнулять всю библиотеку
-      if (i === 0) throw err;
-      console.warn('[yandex] likes batch:', err.message);
-    }
+  if (!offset || !likesSnapshot || likesSnapshot.uid !== uid || Date.now()-likesSnapshot.at > 300000) {
+    const data = await request('/users/'+encodeURIComponent(uid)+'/likes/tracks');
+    const entries = Array.isArray(data?.result?.library?.tracks) ? data.result.library.tracks : [];
+    // The library carries like timestamps; /tracks has its own ordering.
+    const ordered = entries.map((entry,index)=>({entry,index})).sort((a,b)=>
+      (Date.parse(b.entry.timestamp)||0)-(Date.parse(a.entry.timestamp)||0)||a.index-b.index).map(x=>x.entry);
+    likesSnapshot = {uid, at:Date.now(), entries:ordered};
   }
-  return tracks;
+  const entries=likesSnapshot.entries.slice(offset,offset+size);
+  const chunks=[];
+  for(let i=0;i<entries.length;i+=50)chunks.push(entries.slice(i,i+50));
+  // Both chunks must succeed: a failed page can be retried without silently losing likes.
+  const batches=await Promise.all(chunks.map(async chunk=>{
+    const ids=chunk.map(e=>e.albumId ? e.id+':'+e.albumId : String(e.id));
+    const data=await request('/tracks?trackIds='+encodeURIComponent(ids.join(',')));
+    return Array.isArray(data?.result)?data.result:[];
+  }));
+  const byId=new Map(batches.flat().map(raw=>[String(raw.id),raw]));
+  const items=entries.map(e=>{const raw=byId.get(String(e.id));return raw ? {...mapTrack(raw),likedAt:e.timestamp||null} : null}).filter(Boolean);
+  const end=offset+entries.length;
+  return {items,total:likesSnapshot.entries.length,nextCursor:end<likesSnapshot.entries.length?String(end):null};
+}
+export async function likes(limit = 100) {
+  const items=[];let cursor='';
+  do {const page=await likesPage(Math.min(100,limit-items.length),cursor);items.push(...page.items);cursor=page.nextCursor;} while(cursor&&items.length<limit);
+  return items.slice(0,limit);
 }
 
 /* ------------------------- категории «Моей волны» ------------------------ */
@@ -548,7 +629,7 @@ export async function stations() {
     const id = `${type}:${tag}`;
     if (!byType.has(type)) byType.set(type, []);
     const bucket = byType.get(type);
-    if (bucket.length >= 120) continue;
+
     if (bucket.some((s) => s.id === id)) continue;
     bucket.push({
       id,
@@ -589,11 +670,12 @@ export async function feedback(event) {
     batchId: event.batchId || '',
     timestamp: new Date().toISOString(),
   };
+  if(['skip','finished'].includes(event?.type)&&body.trackId)rotorPositions.set(station,body.trackId.replace(/^ym:|^yandex:/,''));
   // Яндекс требует это поле всегда, иначе 400 «Some parts were not parsed»
   body.totalPlayedSeconds = Math.max(0, Math.round(Number(event.position) || 0));
 
   try {
-    await request(`/rotor/station/${encodeURIComponent(station)}/feedback`, { method: 'POST', body });
+    await request(event.radioSessionId?'/rotor/session/'+encodeURIComponent(event.radioSessionId)+'/feedback':`/rotor/station/${encodeURIComponent(station)}/feedback`, { method: 'POST', body:event.radioSessionId?{batchId:body.batchId,event:{type:body.type,trackId:body.trackId,timestamp:body.timestamp,totalPlayedSeconds:body.totalPlayedSeconds}}:body });
     return { ok: true };
   } catch (err) {
     // дизлайк/скип не должен валить UI из-за сетевой ошибки
@@ -617,4 +699,16 @@ export async function diagnose() {
     quality: cfg.quality,
     searchSample: Array.isArray(found) ? found.map((t) => `${t.artists[0]} — ${t.title}`) : found,
   };
+}
+
+export async function artistCatalog(name, id, cursor) {
+  if (!id) {
+    const data=await request('/search?type=artist&text='+encodeURIComponent(name));
+    id=data?.result?.artists?.results?.find(a=>a.name?.toLowerCase()===name.toLowerCase())?.id;
+  }
+  if (!id) return {items:[]};
+  const page=Number(cursor)||0;
+  const data=await request('/artists/'+encodeURIComponent(id)+'/tracks?page='+page+'&page_size=50');
+  const list=data?.result?.tracks||[];
+  return {id,items:list.map(mapTrack).filter(Boolean),next:list.length===50?String(page+1):null};
 }

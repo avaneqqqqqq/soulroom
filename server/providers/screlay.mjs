@@ -85,6 +85,7 @@ export async function through(url, perform) {
       lastWorking = relay;
       return response;
     } catch (error) {
+      if(error.noRetry) throw error;
       lastError = error;
     }
   }

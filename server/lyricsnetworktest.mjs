@@ -74,7 +74,7 @@ try {
     await advance(1);
     assert.equal((await p).reason, 'TIMEOUT');
     assert.ok(requests.length > 0 && requests.every((r) => r.aborted));
-    assert.equal(requests.length, 6, 'no full lookup or source retries');
+    assert.equal(requests.length, 7, 'no full lookup or source retries');
     mock((url) => url.includes('/api/get?') ? { data: text } : undefined);
     const retry = findLyrics(meta());
     await advance(0);
@@ -109,7 +109,7 @@ try {
     const busy = await findLyrics(meta('Third'));
     assert.equal(busy.reason, 'BUSY');
     await advance(0);
-    assert.equal(requests.length, 8);
+    assert.equal(requests.length, 14);
     await advance(100);
     assert.deepEqual(await one, await duplicate);
     assert.equal((await two).available, true);
@@ -129,14 +129,14 @@ try {
     const p = lookup(meta());
     await advance(0);
     assert.equal((await p).available, false);
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 7);
   });
   await test('network failures are transient, not cached missing lyrics', async () => {
     mock(() => ({ status: 503 }));
     const failed = findLyrics(meta());
     await advance(0);
     assert.equal((await failed).reason, 'NETWORK');
-    assert.equal(requests.length, 6);
+    assert.equal(requests.length, 7);
     mock((url) => url.includes('lrclib.net/api/get?') ? { data: text } : undefined);
     const retry = findLyrics(meta());
     await advance(0);

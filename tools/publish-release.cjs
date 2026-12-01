@@ -1,4 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{execFileSync}=require('node:child_process');
+require('./ensure-ffmpeg.cjs');
 const root=path.resolve(__dirname,'..'),pkg=require('../package.json'),repo='avaneqqqqqq/soulroom',tag='v'+pkg.version;
 if(process.env.GITHUB_REF_TYPE==='tag'&&process.env.GITHUB_REF_NAME!==tag)throw Error('Tag does not match package version');
 execFileSync(process.execPath,[require.resolve('electron-builder/cli.js'),'--win','nsis','--x64','--publish','never'],{cwd:root,stdio:'inherit',windowsHide:true});

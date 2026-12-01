@@ -43,6 +43,17 @@ test.after(() => {
   else process.env.SOUNDCLOUD_CLIENT_ID = originalEnv;
 });
 
+test('compressed account response verifies the user despite differing wire and decoded lengths',async()=>{
+ const sc=await provider();
+ sc.configure({cookies:JSON.stringify([{name:'oauth_token',value:'fixture-account-token',domain:'.soundcloud.com'}])});
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(new URL(url).pathname,'/me');assert.equal(new Headers(options.headers).get('authorization'),'OAuth fixture-account-token');
+  // Native fetch returns decoded bytes but keeps the wire Content-Length header.
+  return new Response(JSON.stringify({id:42,username:'Fixture account'}),{headers:{'content-type':'application/json','content-encoding':'gzip','content-length':'19'}});
+ };
+ const result=await sc.status();assert.equal(result.connected,true);assert.equal(result.accountConnected,true);
+});
+
 test('configured client_id validates first, without any scraping', async () => {
   const sc = await provider();
   const calls = [];
@@ -257,3 +268,5 @@ test('fast progressive starts before the rest of the file arrives and caches onl
 test('fast MP3 HLS starts with the first segment while later segments are pending',async()=>{const sc=await provider();let release;globalThis.fetch=fixture('hls',url=>{const p=new URL(url).pathname;if(p==='/media')return Promise.resolve(new Response('#EXTM3U\n#EXTINF:5,\n/first.mp3\n#EXTINF:5,\n/second.mp3\n#EXT-X-ENDLIST'));if(p==='/first.mp3')return Promise.resolve(new Response('A'));return new Promise(r=>release=()=>r(new Response('B')))},'audio/mpeg');const sink=new AudioSink(),first=new Promise(r=>sink.once('chunk',r)),job=sc.streamFast('1',{headers:{}},sink);await first;assert.equal(Buffer.concat(sink.chunks).toString(),'A');assert.equal(sink.writableEnded,false);release();const d=await job;assert.equal(d.buffer.toString(),'AB');assert.equal(sink.writableEnded,true)});
 
 test('AAC-capable clients receive fMP4 init and first HLS segment before later segments',async()=>{const sc=await provider();let release;globalThis.fetch=fixture('hls',url=>{const p=new URL(url).pathname;if(p==='/media')return Promise.resolve(new Response('#EXTM3U\n#EXT-X-MAP:URI="/init.mp4"\n#EXTINF:5,\n/first.m4s\n#EXTINF:5,\n/second.m4s\n#EXT-X-ENDLIST'));if(p==='/init.mp4')return Promise.resolve(new Response('INIT'));if(p==='/first.m4s')return Promise.resolve(new Response('FIRST'));return new Promise(r=>release=()=>r(new Response('LAST')))},'audio/mp4');const sink=new AudioSink(),first=new Promise(r=>sink.once('chunk',r)),job=sc.streamFast('1',{headers:{}},sink,{supportsAac:true});await first;assert.equal(sink.headers['Content-Type'],'audio/mp4');assert.equal(sink.writableEnded,false);release();const d=await job;assert.equal(d.buffer.toString(),'INITFIRSTLAST');assert.equal(d.contentType,'audio/mp4')});
+
+test('SoundCloud saved tracks follow opaque pagination offsets beyond the first page',async()=>{const sc=await provider();let offsets=[];globalThis.fetch=async url=>{const u=new URL(url);if(u.pathname==='/search/tracks')return json({collection:[]});if(u.pathname==='/resolve')return json({id:12});offsets.push(u.searchParams.get('offset'));return json({collection:[{track:{id:offsets.length,title:'Saved',user:{username:'Artist'}}}],next_href:offsets.length===1?'https://api-v2.soundcloud.com/users/12/likes?offset=cursor-501&client_id=secret':null})};const a=await sc.likesPage(100,'','https://soundcloud.com/fixture');assert.equal(a.nextCursor,'cursor-501');const b=await sc.likesPage(100,a.nextCursor,'https://soundcloud.com/fixture');assert.deepEqual(offsets,[null,'cursor-501']);assert.equal(b.nextCursor,null)});

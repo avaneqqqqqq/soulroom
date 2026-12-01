@@ -43,9 +43,11 @@ function save() {
 const fresh = (entry) => entry && Array.isArray(entry.items) && Date.now() - (entry.at || 0) < MAX_AGE_MS;
 
 /** Сохранить избранное сервиса. */
-export function saveLikes(source, items) {
-  if (!Array.isArray(items) || !items.length) return;
-  state.likes[source] = { at: Date.now(), items: items.slice(0, 400) };
+export function saveLikes(source, items, {append=false,complete=true}={}) {
+  if (!Array.isArray(items)) return;
+  const previous=state.likes[source]?.items||[];
+  const merged=append ? [...previous,...items] : complete ? items : [...items,...previous];
+  state.likes[source] = { at: Date.now(), items: [...new Map(merged.map(t=>[t.id,t])).values()] };
   save();
 }
 

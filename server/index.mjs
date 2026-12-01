@@ -15,6 +15,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {musicLookup, withMusicRoute} from './yandex-route.mjs';
 import * as store from './store.mjs';
 import {getArtwork} from './artwork.mjs';
 import * as spotifyUser from './spotify-user.mjs';
@@ -27,6 +28,7 @@ import { resolveLink, findCandidates } from './linkimport.mjs';
 import { checkForUpdate, currentVersion } from './update.mjs';
 import * as localLibrary from './local.mjs';
 import * as lyrics from './lyrics.mjs';
+import {translateLines} from './translate.mjs';
 import * as audioconvert from './audioconvert.mjs';
 import * as libraryCache from './librarycache.mjs';
 import * as proxySupport from './proxy.mjs';
@@ -38,6 +40,22 @@ import * as dpiauto from './dpiauto.mjs';
 import * as dpiwatcher from './dpiwatcher.mjs';
 import * as debuglog from './debuglog.mjs';
 import * as autofix from './autofix.mjs';
+import { installDirectNetwork, envProxyState } from './netdirect.mjs';
+
+/*
+ * Сеть — НАПРЯМУЮ, до любого запроса.
+ *
+ * В HKCU\Environment у пользователя постоянно живут HTTP_PROXY/HTTPS_PROXY/
+ * ALL_PROXY=http://127.0.0.1:7890 и NODE_USE_ENV_PROXY=1. Пока VPN включён,
+ * это работает; когда выключен — порт закрыт, и Node 24 гонит туда все
+ * запросы (и fetch, и ядро http/https): ECONNREFUSED за 5-9 мс, Яндекс
+ * показывается недоступным. Поэтому первым действием снимаем эти переменные
+ * и ставим прямой dispatcher.
+ *
+ * Собственный прокси приложения (server/proxy.mjs, /api/network) это не
+ * затрагивает: он применяется явным dispatcher'ом только к SoundCloud.
+ */
+installDirectNetwork({ reason: 'server', log: (message) => store.log(message) });
 
 let PORT = Number(
   process.env.PORT ||
@@ -89,7 +107,7 @@ async function loadProviders() {
   try {
     if (settings.network?.proxy) {
       await scProxy.adopt(settings.network.proxy);
-      store.log(`[proxy] принят прокси из настроек: ${settings.network.proxy}`);
+      store.log(`[proxy] принят прокси из настроек: ${proxySupport.status().manual}`);
     }
   } catch (err) {
     store.log(`[proxy] ошибка инициализации: ${(err && err.message) || err}`);
@@ -371,6 +389,9 @@ async function loadDescriptor(source, sourceId, force = false) {
 }
 
 function openUpstream(urlStr, headers, redirects = 4) {
+  return withMusicRoute(urlStr,true,alternate => requestUpstream(urlStr,headers,redirects,alternate));
+}
+function requestUpstream(urlStr, headers, redirects, alternate) {
   return new Promise((resolve, reject) => {
     let target;
     try {
@@ -380,7 +401,11 @@ function openUpstream(urlStr, headers, redirects = 4) {
       return;
     }
     const lib = target.protocol === 'http:' ? http : https;
-    const request = lib.get(target, { headers }, (upstream) => {
+    const request = lib.get(target, { headers, ...(alternate?{lookup:musicLookup,agent:false}:{}) }, (upstream) => {
+      // HEAD/redirect responses are drained instead of piped. Their socket can
+      // still fail later; GET transfers attach their own reporting handler too.
+      upstream.on('error', () => {});
+      clearTimeout(connectTimer);
       const status = upstream.statusCode || 0;
       const location = upstream.headers.location;
       if ([301, 302, 303, 307, 308].includes(status) && location && redirects > 0) {
@@ -390,6 +415,8 @@ function openUpstream(urlStr, headers, redirects = 4) {
       }
       resolve(upstream);
     });
+    const connectTimer=setTimeout(()=>request.destroy(Error('Истекло время подключения к медиасерверу')),6500);
+    request.once('close',()=>clearTimeout(connectTimer));
     request.on('error', reject);
     request.setTimeout(20000, () => request.destroy(new Error('Апстрим не ответил вовремя')));
   });
@@ -421,7 +448,8 @@ function collectStream(stream, maxBytes = 120 * 1024 * 1024) {
       }
       chunks.push(chunk);
     });
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('aborted',()=>reject(Error('Audio transfer interrupted')));
+    stream.on('end', () => {const size=Number(stream.headers?.['content-length']||0);if(size&&size!==total)reject(Error('Incomplete audio transfer'));else resolve(Buffer.concat(chunks))});
     stream.on('error', reject);
   });
 }
@@ -572,6 +600,8 @@ async function pipeUpstream(req, res, source, sourceId, attempt = 0) {
     return;
   }
   res.on('close', () => upstream.destroy());
+  upstream.once('error',error=>{store.log('[audio] upstream interrupted:',source,sourceId,error.code||error.message);res.destroy(error)});
+  upstream.once('aborted',()=>res.destroy(Error('Audio transfer interrupted')));
   upstream.pipe(res);
 }
 
@@ -582,7 +612,7 @@ async function handleStream(req, res, source, sourceId) {
   const supportsAac=new URL(req.url||'/', 'http://127.0.0.1').searchParams.get('aac')==='1';
   if(source==='soundcloud'&&req.method==='GET'&&provider.streamFast){const cached=audiocache.read(source,sourceId);if(cached&&(/audio\/mpeg/i.test(cached.contentType)||supportsAac&&/audio\/mp4/i.test(cached.contentType))){serveBuffer(cached.buffer,req,res,cached.contentType);return}if(!cached){const result=await provider.streamFast(sourceId,req,res,{supportsAac});if(result.handled){if(result.buffer?.length)audiocache.write(source,sourceId,result.buffer,result.contentType);return}}}
 
-  const desc = await getDescriptor(source, sourceId);
+  const desc = await getDescriptor(source, sourceId,new URL(req.url||'/', 'http://127.0.0.1').searchParams.has('recover'));
   // своя музыка: отдаём файл с диска, с поддержкой Range
   if (desc.filePath) {
     serveLocalFile(desc.filePath, req, res, desc.contentType);
@@ -632,8 +662,8 @@ let statusRefreshing = null;
 let statusEpoch = 0;
 
 /** Живая проверка всех провайдеров, с ограничением по времени. */
-async function probeStatusAll(timeoutMs = 9000) {
- const out={};await Promise.all(PROVIDER_NAMES.map(async name=>{let timer;try{const state=await Promise.race([Promise.resolve().then(()=>providers[name].status()),new Promise(resolve=>{timer=setTimeout(()=>resolve({connected:false,pending:true,error:'CHECK_TIMEOUT'}),timeoutMs);timer.unref?.()})]);if(state?.error&&typeof state.error==='object'){state.message=state.error.message;state.error=state.error.code||'UPSTREAM'}out[name]=state||{connected:false,pending:true,error:'CHECK_PENDING'};}catch(e){out[name]={connected:false,error:e.code||'UPSTREAM',message:e.message}}finally{clearTimeout(timer)}}));return out;
+async function probeStatusAll(timeoutMs = 9000, names = PROVIDER_NAMES) {
+ const out={};await Promise.all(names.map(async name=>{let timer;try{const state=await Promise.race([Promise.resolve().then(()=>providers[name].status()),new Promise(resolve=>{timer=setTimeout(()=>resolve({connected:false,pending:true,error:'CHECK_TIMEOUT'}),timeoutMs);timer.unref?.()})]);if(state?.error&&typeof state.error==='object'){state.message=state.error.message;state.error=state.error.code||'UPSTREAM'}out[name]=state||{connected:false,pending:true,error:'CHECK_PENDING'};}catch(e){out[name]={connected:false,error:e.code||'UPSTREAM',message:e.message}}finally{clearTimeout(timer)}}));return out;
 }
 
 function refreshStatus() {
@@ -790,7 +820,7 @@ async function handleApi(req, res, url) {
   }
 
   if (route[0] === 'status') {
-    const saved=store.loadSettings();sendJson(res, 200, { ok:true, version:currentVersion(), checkedAt:Date.now(), sources:await statusAll(url.searchParams.get('force')==='1'), configured:{yandex:!!saved.yandex?.token,soundcloud:!!saved.soundcloud?.cookies,spotify:!!saved.spotify?.userTokens?.refreshToken} });
+    const saved=store.loadSettings();sendJson(res, 200, { ok:true, version:currentVersion(), checkedAt:Date.now(), sources:PROVIDER_NAMES.includes(url.searchParams.get('source')) ? await probeStatusAll(20_000,[url.searchParams.get('source')]) : await statusAll(url.searchParams.get('force')==='1'), configured:{yandex:!!saved.yandex?.token,soundcloud:!!saved.soundcloud?.cookies,spotify:!!saved.spotify?.userTokens?.refreshToken} });
     return;
   }
 
@@ -827,6 +857,7 @@ async function handleApi(req, res, url) {
     const saved=store.saveSettings(patch);providers[source].configure(saved[source]);statusEpoch++;statusCache=null;statusCacheAt=0;statusRefreshing=null;
     sendJson(res,200,{ok:true,saved:true,source,verified:false});return;
   }
+  if(route[0]==='translate'){if(req.method!=='POST')throw badRequest('Ожидается POST');const body=await readJson(req),controller=new AbortController();const cancel=()=>{if(!res.writableEnded)controller.abort()};res.once('close',cancel);try{sendJson(res,200,await translateLines(body.lines,body.language,{signal:controller.signal}))}finally{res.removeListener('close',cancel)}return;}
   if (route[0] === 'settings') {
     if (req.method === 'GET') {
       sendJson(res, 200, { settings: store.maskedSettings() });
@@ -949,8 +980,8 @@ async function handleApi(req, res, url) {
     // источники: явный параметр важнее сохранённой настройки
     const fromQuery = url.searchParams.get('sources');
     const saved = store.loadSettings().wave?.sources;
-    const sources = fromQuery ? fromQuery.split(',') : saved;
-    const waveKey = `${station}|${(sources || []).join(',')}`;
+    const sources = waveEngine.normalizeSources(fromQuery ? fromQuery.split(',') : saved);
+    const waveKey = `${station}|${sources.join(',')}`;
 
     // Быстрый старт: если лента уже загружалась недавно, отдаём её сразу,
     // не дожидаясь ротора Яндекса (он думает 6–9 секунд). Свежие треки
@@ -1042,7 +1073,7 @@ async function handleApi(req, res, url) {
       clearTimeout(waveTimer);
     }
     // A timed-out background build remains prepared; unseen tracks are not lost.
-    const result = built.warming ? built : (waveEngine.readyBatch(waveKey, limit) || built);
+    const result = built.warming ? built : (waveEngine.readyBatch(waveKey, limit) || {...built,items:[]});
 
     // кэш ленты: сохраняем непустые партии и используем их, когда сервис недоступен
     if (Array.isArray(result.items) && result.items.length) {
@@ -1050,7 +1081,7 @@ async function handleApi(req, res, url) {
       if (limit >= 15) waveEngine.prepareWave(limit, station, sources).catch(()=>{});
     } else {
       const cached = libraryCache.loadWave(waveKey);
-      if (cached) {
+      if (cached && !live) {
         sendJson(res, 200, {
           ...result,
           items: cached.items,
@@ -1153,6 +1184,12 @@ function reasonMessage(reason) {
     return;
   }
 
+  if (route[0] === 'artist-catalog') {
+    const provider=providers[route[1]],name=(url.searchParams.get('name')||'').trim();
+    if (!name || name.length>300 || !provider?.artistCatalog) throw badRequest('Некорректный исполнитель');
+    sendJson(res,200,await provider.artistCatalog(name,url.searchParams.get('id'),url.searchParams.get('cursor')));
+    return;
+  }
   if (route[0] === 'artist') {
     // Страница исполнителя: клик по имени в плеере открывает его треки.
     // Яндекс отдаёт и исполнителя, и его популярные треки по одному id.
@@ -1236,6 +1273,12 @@ function reasonMessage(reason) {
       const settings = store.loadSettings();
       sendJson(res, 200, {
         ...proxySupport.status(),
+        /*
+         * Прокси из переменных окружения (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/
+         * NODE_USE_ENV_PROXY). Показываем, что именно было снято при старте:
+         * это частая причина «сервис недоступен», когда VPN выключен.
+         */
+        envProxy: envProxyState(),
         relays: relaySupport.list(),
         transportMode: settings.soundcloud?.transportMode || 'auto',
         // система автоподбора: включена по умолчанию, отключается в настройках
@@ -1489,7 +1532,8 @@ function reasonMessage(reason) {
   if (route[0] === 'likes') {
     // избранное по источникам: какие сервисы включены, такие и опрашиваем
     const settings = store.loadSettings();
-    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 300);
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 100);
+    const cursor = url.searchParams.get('cursor') || '';
     const requested = (url.searchParams.get('sources') || 'yandex')
       .split(',')
       .map((s) => s.trim())
@@ -1509,12 +1553,14 @@ function reasonMessage(reason) {
         }
         try {
           // провайдер может вернуть список либо {items, reason} — приводим к одному виду
-          const result = await provider.likes(limit, settings.soundcloud?.profileUrl || '');
+          const result = await provider.likesPage(limit, cursor, settings.soundcloud?.profileUrl || '');
           if (Array.isArray(result)) return { source, items: result };
           const items = Array.isArray(result?.items) ? result.items : [];
           return {
             source,
             items,
+            nextCursor: result?.nextCursor ?? null,
+            total: result?.total ?? null,
             error: items.length ? null : result?.reason || null,
             message: items.length ? null : reasonMessage(result?.reason),
           };
@@ -1527,11 +1573,11 @@ function reasonMessage(reason) {
     // успешные источники кэшируем; при ошибке отдаём сохранённое ранее
     for (const group of groups) {
       if (!group.error && Array.isArray(group.items)) {
-        libraryCache.saveLikes(group.source, group.items);
+        libraryCache.saveLikes(group.source, group.items, {append:!!cursor, complete:!group.nextCursor});
         continue;
       }
       const cached = libraryCache.loadLikes(group.source);
-      if (cached) {
+      if (cached && !cursor) {
         Object.assign(group, {
           items: cached.items,
           cached: true,
@@ -1631,6 +1677,10 @@ loadProviders()
        * работать. Прогреваем сразу и повторяем в фоне: к первому
        * нажатию «играть» канал уже готов, и трек не висит.
        */
+      // Prepare the personal station while the user is still on the home screen.
+      const waveSettings=store.loadSettings();
+      const initialSources=waveEngine.normalizeSources(waveSettings.wave?.sources);
+      if(waveSettings.yandex?.token||waveSettings.soundcloud?.cookies||waveSettings.spotify?.userTokens?.refreshToken)waveEngine.prepareWave(20,'user:onyourwave',initialSources).catch(()=>{});
       const warmupBypass = async () => {
         for (let round = 1; round <= 3; round += 1) {
           await dpi.probe();
