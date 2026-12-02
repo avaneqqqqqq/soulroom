@@ -19,6 +19,7 @@ import {musicLookup, withMusicRoute} from './yandex-route.mjs';
 import * as store from './store.mjs';
 import {getArtwork} from './artwork.mjs';
 import * as spotifyUser from './spotify-user.mjs';
+import * as soundcloudBrowser from './soundcloud-browser.mjs';
 import { requestIsLocal } from './requestguard.mjs';
 import * as audiocache from './audiocache.mjs';
 import * as waveEngine from './wave.mjs';
@@ -849,11 +850,22 @@ async function handleApi(req, res, url) {
 
   if (route[0] === 'spotify' && route[1] === 'login' && req.method === 'POST') {const body=await readJson(req);sendJson(res,200,spotifyUser.beginLogin(String(body?.clientId||'').trim(),PORT));return;}
   if (route[0] === 'spotify' && route[1] === 'user-status') {sendJson(res,200,spotifyUser.userStatus());return;}
+  if(route[0]==='soundcloud' && route[1]==='browser-config'){
+    if(req.method==='GET'){sendJson(res,200,soundcloudBrowser.configuration());return}
+    if(req.method!=='POST')throw badRequest('Ожидается POST');
+    const body=await readJson(req);sendJson(res,200,soundcloudBrowser.saveConfiguration(body.clientId,body.clientSecret));return;
+  }
+  if(route[0]==='soundcloud' && route[1]==='browser-login' && req.method==='POST'){sendJson(res,200,soundcloudBrowser.beginLogin());return}
+  if(route[0]==='soundcloud' && route[1]==='browser-callback' && req.method==='POST'){
+    const body=await readJson(req);await soundcloudBrowser.completeLogin(body.url);
+    providers.soundcloud.configure(store.loadSettings().soundcloud);statusEpoch++;statusCache=null;statusCacheAt=0;statusRefreshing=null;
+    sendJson(res,200,{ok:true});return;
+  }
   if(route[0]==='auth' && route[1]==='session' && req.method==='POST'){
     const body=await readJson(req);const source=body?.source;
     if(!['yandex','soundcloud'].includes(source))throw badRequest('Неизвестный сервис входа');
     let patch;if(source==='yandex'){const token=String(body.token||'').trim();if(!/^[A-Za-z0-9_.~-]{8,}$/.test(token)||token.length>12000)throw badRequest('Некорректный токен Яндекса');patch={yandex:{token}}}
-    else{let cookies;try{cookies=JSON.parse(body.cookies)}catch{throw badRequest('Некорректная сессия SoundCloud')}if(!Array.isArray(cookies))throw badRequest('Некорректная сессия SoundCloud');cookies=cookies.filter(c=>['oauth_token','oauth_refresh_token'].includes(c?.name)&&typeof c.value==='string'&&c.value.length>8&&c.value.length<16000&&/(^|\.)soundcloud\.com$/i.test(String(c.domain||'').replace(/^\./,'')));if(!cookies.some(c=>c.name==='oauth_token'))throw badRequest('Токен SoundCloud не найден');patch={soundcloud:{cookies:JSON.stringify(cookies),cookiesAt:Date.now()}}}
+    else{let cookies;try{cookies=JSON.parse(body.cookies)}catch{throw badRequest('Некорректная сессия SoundCloud')}if(!Array.isArray(cookies))throw badRequest('Некорректная сессия SoundCloud');cookies=cookies.filter(c=>['oauth_token','oauth_refresh_token'].includes(c?.name)&&typeof c.value==='string'&&c.value.length>8&&c.value.length<16000&&/(^|\.)soundcloud\.com$/i.test(String(c.domain||'').replace(/^\./,'')));if(!cookies.some(c=>c.name==='oauth_token'))throw badRequest('Токен SoundCloud не найден');patch={soundcloud:{cookies:JSON.stringify(cookies),cookiesAt:Date.now(),browserTokens:null}}}
     const saved=store.saveSettings(patch);providers[source].configure(saved[source]);statusEpoch++;statusCache=null;statusCacheAt=0;statusRefreshing=null;
     sendJson(res,200,{ok:true,saved:true,source,verified:false});return;
   }
@@ -1413,7 +1425,7 @@ function reasonMessage(reason) {
   if (route[0] === 'soundcloud' && route[1] === 'session') {
     // сессия после входа: сохраняем cookie и сразу проверяем, кто вошёл
     if (req.method === 'DELETE') {
-      store.saveSettings({ soundcloud: { cookies: '', cookiesAt: 0 } });
+      store.saveSettings({ soundcloud: { cookies: '', cookiesAt: 0, browserTokens: null } });
       await loadProviders();
       statusCache = null;
       statusCacheAt = 0;

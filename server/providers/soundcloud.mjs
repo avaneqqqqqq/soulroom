@@ -24,6 +24,7 @@ import * as proxy from '../proxy.mjs';
 import * as sctoken from './sctoken.mjs';
 import * as screlay from './screlay.mjs';
 import * as scProxy from '../scproxy.mjs';
+import * as browserAuth from '../soundcloud-browser.mjs';
 
 export const id = 'soundcloud';
 
@@ -194,6 +195,7 @@ async function httpFetch(url, { method = 'GET', headers = {}, body, timeout = TI
   const sensitive = requestHeaders.has('authorization') || requestHeaders.has('cookie')
     || /(?:oauth|access_token|refresh_token)=/i.test(String(url)) || Boolean(body);
   if (sensitive && new URL(url).origin !== API_ORIGIN) throw fail('AUTH_FAILED', 'SoundCloud: небезопасный адрес авторизованного запроса');
+  const localMediaDispatcher = !sensitive && transportMode === 'auto' ? await proxy.systemMediaDispatcher(url) : null;
   const perform = async requestUrl => {
     checkCancelled();
     if (scope && ++scope.budget.requests > MAX_MEDIA_REQUESTS) throw fail('NOT_SUPPORTED', 'SoundCloud: превышен бюджет запросов трека');
@@ -202,7 +204,7 @@ async function httpFetch(url, { method = 'GET', headers = {}, body, timeout = TI
     const timer = setTimeout(() => controller.abort(new DOMException('Body deadline exceeded', 'TimeoutError')), timeout);
     let response;
     try {
-      const dispatcher = requestUrl === url ? proxy.soundcloudDispatcher() : undefined;
+      const dispatcher = requestUrl === url ? (proxy.soundcloudDispatcher() || localMediaDispatcher) : undefined;
       response = await fetch(requestUrl, { method, headers: requestHeaders, body,
         // Do not follow authenticated redirects to another host (or a public relay).
         redirect: sensitive ? 'error' : 'follow', signal, ...(dispatcher ? { dispatcher } : {}) });
@@ -215,7 +217,7 @@ async function httpFetch(url, { method = 'GET', headers = {}, body, timeout = TI
     } finally { clearTimeout(timer); }
   };
   const attempt = async () => {
-    if (!sensitive && screlay.hasRelay() && (transportMode === 'relay' || (transportMode === 'auto' && screlay.list().working))) {
+    if (!sensitive && !localMediaDispatcher && screlay.hasRelay() && (transportMode === 'relay' || (transportMode === 'auto' && screlay.list().working))) {
       try { return await screlay.through(url, perform); }
       catch (error) { checkCancelled(); if (transportMode === 'relay') throw error; }
     }
@@ -589,6 +591,8 @@ export function tokenInfo() {
  * @returns {Promise<boolean>} обновили ли
  */
 async function ensureFreshToken(force = false) {
+  const browser = await browserAuth.refreshSession(force);
+  if(browser){configuredCookies=browser.cookies;return !browser.unchanged;}
   const token = oauthToken();
   if (!token) return false;
   if (!force && !sctoken.needsRefresh(token)) return false;
@@ -724,6 +728,7 @@ async function apiJson(pathname, params = {}, { retry = true } = {}) {
    */
   checkCancelled();
   if (!requestScope.getStore()) await ensureFreshToken();
+  else {const browser=await browserAuth.refreshSession();if(browser)configuredCookies=browser.cookies;}
   /*
    * Порядок попыток подобран по опыту живых тестов:
    *
@@ -1384,6 +1389,25 @@ async function resolveTranscoding(transcoding, { retry = true } = {}) {
   const cachedUrl = resolvedUrlCache.get(cacheKeyUrl);
   if (cachedUrl && Date.now() - cachedUrl.at < RESOLVED_URL_TTL_MS) {
     return cachedUrl.value;
+  }
+
+  // The account session can resolve streams without a web client key. Do not
+  // block playback on website/bundle scraping when OAuth already works.
+  if (oauthToken()) {
+    const authorized = await callTranscoding(transcoding.url, '');
+    if (authorized.ok) {
+      let data;
+      try { data = JSON.parse(authorized.body); } catch { /* validated below */ }
+      if (!data?.url) throw fail('UPSTREAM', 'SoundCloud не вернул URL потока');
+      const resolved = { url: String(data.url), contentType: transcoding.format?.mime_type || null };
+      if (resolvedUrlCache.size >= RESOLVED_URL_MAX) resolvedUrlCache.delete(resolvedUrlCache.keys().next().value);
+      resolvedUrlCache.set(cacheKeyUrl, { value: resolved, at: Date.now() });
+      countListen();
+      return resolved;
+    }
+    if (![401, 403].includes(authorized.status)) {
+      throw fail(authorized.status === 404 ? 'NOT_PLAYABLE' : 'UPSTREAM', `SoundCloud не отдал поток (HTTP ${authorized.status})`);
+    }
   }
 
   /*

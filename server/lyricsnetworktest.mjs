@@ -110,11 +110,11 @@ try {
     assert.equal(busy.reason, 'BUSY');
     await advance(0);
     assert.equal(requests.length, 14);
-    await advance(100);
+    await advance(1300);
     assert.deepEqual(await one, await duplicate);
     assert.equal((await two).available, true);
     const afterBusy = findLyrics(meta('Third'));
-    await advance(100);
+    await advance(1300);
     assert.equal((await afterBusy).available, true, 'BUSY must not be cached');
   });
   await test('body reads are aborted at the same absolute deadline', async () => {
@@ -142,7 +142,14 @@ try {
     await advance(0);
     assert.equal((await retry).available, true);
   });
-  console.log('All 7 offline network checks passed.');
+  await test('word timing replaces a faster line result within the bounded grace period',async()=>{
+    mock(url=>url.includes('lrclib.net/api/get?')?{ms:20,data:text}:url.includes('api.lrcmux.dev')?{ms:350,data:{track:{title:'Example',artist:'Artist',duration:180},lines:[{start:1000,end:2000,text:'First verse',words:[{start:1000,end:1400,text:'First'},{start:1400,end:2000,text:'verse'}]}]}}:{hang:true});
+    const p=lookup(meta());await advance(350);const d=await p;assert.equal(d.provider,'lrcmux-word');assert.equal(d.synced[0].words.length,2);
+  });
+  await test('stalled word source adds at most 1.2 seconds to available line timing',async()=>{
+    mock(url=>url.includes('lrclib.net/api/get?')?{ms:20,data:text}:{hang:true});let done=false;const p=lookup(meta()).then(v=>{done=true;return v});await advance(1219);assert.equal(done,false);await advance(1);assert.equal((await p).provider,'lrclib');assert.ok(requests.filter(r=>!r.url.includes('lrclib.net/api/get?')).every(r=>r.aborted));
+  });
+  console.log('All 9 offline network checks passed.');
 } finally {
   globalThis.fetch = original.fetch;
   globalThis.setTimeout = original.setTimeout;

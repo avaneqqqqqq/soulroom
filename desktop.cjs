@@ -2,10 +2,15 @@ const {app,BrowserWindow,shell,ipcMain,screen}=require('electron');
 const {spawn}=require('node:child_process');
 const path=require('node:path');
 let server,mainWindow;
+let receiveBrowserAuth=null;
+const pendingBrowserAuth=[];
+function receiveProtocol(args){for(const value of args||[])if(typeof value==='string'&&value.startsWith('soulroom://auth/soundcloud')){if(receiveBrowserAuth)receiveBrowserAuth(value);else pendingBrowserAuth.push(value)}}
 app.setName('soulroom');
 const profilePath=app.commandLine.getSwitchValue('user-data-dir')||path.join(app.getPath('appData'),'soulroom');require('node:fs').mkdirSync(profilePath,{recursive:true});app.setPath('userData',profilePath);
 if(!app.requestSingleInstanceLock())app.quit();else{
-app.on('second-instance',()=>{if(mainWindow){if(mainWindow.isMinimized())mainWindow.restore();mainWindow.show();mainWindow.focus()}});
+app.on('second-instance',(_event,args)=>{receiveProtocol(args);if(mainWindow){if(mainWindow.isMinimized())mainWindow.restore();mainWindow.show();mainWindow.focus()}});
+app.on('open-url',(event,url)=>{event.preventDefault();receiveProtocol([url])});
+receiveProtocol(process.argv);
 app.whenReady().then(async()=>{
 /*
  * Прямая сеть — ДО запуска серверного процесса.
@@ -59,6 +64,10 @@ if (port !== uiPort) {
 const area=screen.getPrimaryDisplay().workAreaSize;
 const win=new BrowserWindow({width:Math.min(1600,area.width-80),height:Math.min(1040,area.height-80),minWidth:760,minHeight:600,show:false,backgroundColor:'#151716',autoHideMenuBar:true,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,preload:path.join(__dirname,'preload.cjs')}});
 mainWindow=win;
+if(app.isPackaged)app.setAsDefaultProtocolClient('soulroom');
+receiveBrowserAuth=async url=>{try{const r=await fetch(backendOrigin+'/api/soundcloud/browser-callback',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url})});if(!r.ok)throw Error('callback');win.webContents.send('auth:changed',{source:'soundcloud',saved:true});win.webContents.send('auth:progress',{source:'soundcloud',stage:'connected',message:'Вход через браузер завершён.'})}catch{win.webContents.send('auth:progress',{source:'soundcloud',stage:'error',message:'Не удалось завершить вход через браузер. Начни вход из soulroom снова.'})}};
+win.webContents.once('did-finish-load',()=>{for(const url of pendingBrowserAuth.splice(0))receiveBrowserAuth(url)});
+ipcMain.handle('auth:soundcloud-browser',async event=>{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||!event.senderFrame.url.startsWith(origin+'/'))return {ok:false};const r=await fetch(backendOrigin+'/api/soundcloud/browser-login',{method:'POST'}),d=await r.json();if(!r.ok)return {ok:false,message:d.error?.message};if(new URL(d.url).origin!=='https://secure.soundcloud.com')return {ok:false};await shell.openExternal(d.url);return {ok:true,pending:true}});
 
 /*
  * Окно должно целиком помещаться на том мониторе, где оно сейчас.

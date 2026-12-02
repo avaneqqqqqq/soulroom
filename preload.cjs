@@ -9,5 +9,6 @@ signInSpotify:clientId=>ipcRenderer.invoke('auth:spotify',clientId),
 setFullscreen:enabled=>ipcRenderer.invoke('window:fullscreen',enabled===true),
 signInYandex:()=>ipcRenderer.invoke('auth:yandex'),
 signInSoundCloud:()=>ipcRenderer.invoke('auth:soundcloud'),
+signInSoundCloudBrowser:()=>ipcRenderer.invoke('auth:soundcloud-browser'),
 onAuthChanged:callback=>{const handler=(_e,data)=>callback(data);ipcRenderer.on('auth:changed',handler);return ()=>ipcRenderer.removeListener('auth:changed',handler)}
 });

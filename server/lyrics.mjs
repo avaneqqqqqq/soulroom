@@ -99,7 +99,7 @@ function persist() {
 }
 
 const cacheKey = ({ title, artist, duration }) =>
-  `${String(title || '').toLowerCase().trim()}|${String(artist || '').toLowerCase().trim()}|${Math.round(Number(duration) || 0)}`;
+  `karaoke2|${String(title || '').toLowerCase().trim()}|${String(artist || '').toLowerCase().trim()}|${Math.round(Number(duration) || 0)}`;
 
 /* ------------------------------ LRC-парсер ------------------------------ */
 
@@ -830,25 +830,24 @@ const emptyResult = (reason) => ({
   ...(reason ? { reason } : {}),
 });
 
-// Return the first cleaned usable result, not the slowest provider.
+// Prefer actual word timing when it follows the first line-timed result quickly.
+// A stalled karaoke provider can delay text by at most 1.2 seconds.
 async function firstUsable(tasks) {
-  return new Promise((resolve) => {
-    let pending = tasks.length;
-    let instrumental = null;
-    let plain = null;
-    for (const task of tasks) {
-      Promise.resolve().then(() => { checkSearch(); return task(); })
-        .then((raw) => {
-          const value = postProcess(raw);
-          if (value?.available && value.synced?.length) resolve(value);
-          else if (value?.available && value.plain) plain = value;
-          if (value?.instrumental) instrumental = value;
-        })
-        .catch((error) => {
-          if (!searches.getStore()?.controller.signal.aborted) log(`источник: ${error.message}`);
-        })
-        .finally(() => { if (--pending === 0) resolve(plain || instrumental); });
-    }
+  return new Promise(resolve => {
+    let pending=tasks.length, wordPending=true, synced=null, plain=null, instrumental=null, timer=null, settled=false;
+    const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value)};
+    const choose=()=>{if(synced&&!wordPending)finish(synced);else if(!pending)finish(synced||plain||instrumental)};
+    tasks.forEach((task,index)=>{
+      Promise.resolve().then(()=>{checkSearch();return task()}).then(raw=>{
+        const value=postProcess(raw);
+        if(value?.available&&value.synced?.length){
+          if(value.synced.some(line=>line.words?.length>1)){finish(value);return}
+          synced ||= value;
+          if(!timer&&!settled)timer=setTimeout(()=>finish(synced),1200);
+        }else if(value?.available&&value.plain)plain ||= value;
+        if(value?.instrumental)instrumental=value;
+      }).catch(error=>{if(!searches.getStore()?.controller.signal.aborted)log('источник: '+error.message)}).finally(()=>{if(index===2)wordPending=false;pending--;choose()});
+    });
   });
 }
 async function lyricsOvh(meta){

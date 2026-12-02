@@ -14,6 +14,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import net from 'node:net';
 
 let ProxyAgent = null;
 let setGlobalDispatcher = null;
@@ -68,6 +69,38 @@ export function soundcloudDispatcher() {
   } catch {
     return null;
   }
+}
+
+let systemMediaAgent = null, systemMediaCheckedAt = 0, systemMediaTask = null;
+/** Use an enabled, reachable local Windows proxy for public SoundCloud media.
+ * Never changes the global agent or saves a proxy in the user's settings. */
+export async function systemMediaDispatcher(target) {
+  let host;
+  try { host = new URL(target).hostname; } catch { return null; }
+  if (!/(^|\.)soundcloud\.cloud$|(^|\.)sndcdn\.com$/i.test(host)) return null;
+  if (process.platform !== 'win32') return null;
+  if (Date.now() - systemMediaCheckedAt < 30_000) return systemMediaAgent;
+  if (systemMediaTask) return systemMediaTask;
+  systemMediaTask = (async () => {
+    systemMediaCheckedAt = Date.now();
+    const previous = systemMediaAgent;
+    systemMediaAgent = null;
+    void previous?.close().catch(() => {});
+    const value = await readSystemProxy();
+    if (!value) return null;
+    const u = new URL(value);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || u.username || u.password) return null;
+    const alive = await new Promise(resolve => {
+      const socket = net.connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port || 443) });
+      const done = ok => { socket.destroy(); resolve(ok); };
+      socket.setTimeout(500, () => done(false));
+      socket.once('error', () => done(false)); socket.once('connect', () => done(true));
+    });
+    if (!alive || !await loadUndici()) return null;
+    systemMediaAgent = new ProxyAgent({ uri: value, connectTimeout: 2000 });
+    return systemMediaAgent;
+  })().finally(() => { systemMediaTask = null; });
+  return systemMediaTask;
 }
 
 /** Проверка формата прокси: socks5://хост:порт, http://хост:порт, хост:порт. */
