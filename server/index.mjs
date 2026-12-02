@@ -610,8 +610,8 @@ async function handleStream(req, res, source, sourceId) {
   const provider = providers[source];
   if (!provider) throw badRequest('Неизвестный источник');
 
-  const supportsAac=new URL(req.url||'/', 'http://127.0.0.1').searchParams.get('aac')==='1';
-  if(source==='soundcloud'&&req.method==='GET'&&provider.streamFast){const cached=audiocache.read(source,sourceId);if(cached&&(/audio\/mpeg/i.test(cached.contentType)||supportsAac&&/audio\/mp4/i.test(cached.contentType))){serveBuffer(cached.buffer,req,res,cached.contentType);return}if(!cached){const result=await provider.streamFast(sourceId,req,res,{supportsAac});if(result.handled){if(result.buffer?.length)audiocache.write(source,sourceId,result.buffer,result.contentType);return}}}
+  const streamParams=new URL(req.url||'/', 'http://127.0.0.1').searchParams;const supportsAac=streamParams.get('aac')==='1',requiresSeekable=streamParams.get('seek')==='1';
+  if(source==='soundcloud'&&!requiresSeekable&&req.method==='GET'&&provider.streamFast){const cached=audiocache.read(source,sourceId);if(cached&&(/audio\/mpeg/i.test(cached.contentType)||supportsAac&&/audio\/mp4/i.test(cached.contentType))){serveBuffer(cached.buffer,req,res,cached.contentType);return}if(!cached){const result=await provider.streamFast(sourceId,req,res,{supportsAac});if(result.handled){if(result.buffer?.length)audiocache.write(source,sourceId,result.buffer,result.contentType);return}}}
 
   const desc = await getDescriptor(source, sourceId,new URL(req.url||'/', 'http://127.0.0.1').searchParams.has('recover'));
   // своя музыка: отдаём файл с диска, с поддержкой Range
@@ -624,7 +624,7 @@ async function handleStream(req, res, source, sourceId) {
     // пере-упаковываем в MP3 один раз и кэшируем
     const isMp4 = /audio\/(mp4|m4a|x-m4a)/i.test(String(desc.contentType || ''))
       || looksLikeMp4(desc.buffer);
-    if (isMp4 && !supportsAac && audioconvert.hasFfmpeg()) {
+    if (isMp4 && (!supportsAac||requiresSeekable) && audioconvert.hasFfmpeg()) {
       try {
         const mp3 = await audioconvert.getMp3(`${source}:${sourceId}`, async () => desc.buffer);
         if (mp3) {
@@ -635,6 +635,7 @@ async function handleStream(req, res, source, sourceId) {
         store.log('[audio] конвертация не удалась:', err.message);
       }
     }
+    if(isMp4&&requiresSeekable)throw Object.assign(new Error('Не удалось подготовить файл для перемотки'),{code:'SEEK_NOT_READY'});
     serveBuffer(desc.buffer, req, res, desc.contentType);
     return;
   }

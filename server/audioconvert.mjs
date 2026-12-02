@@ -111,6 +111,7 @@ export async function toMp3(input) {
     let failed = false;
 
     child.stdout.on('data', (chunk) => chunks.push(chunk));
+    child.stdin.on('error', () => { /* handled by child close/error */ });
     child.stderr.on('data', () => { /* ошибки читаем по коду выхода */ });
     child.on('error', () => { failed = true; resolve(null); });
     child.on('close', (code) => {

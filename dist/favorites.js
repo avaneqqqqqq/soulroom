@@ -45,7 +45,7 @@ window.playerDesktop?.onAuthChanged(data=>{if(favoriteGroups[data.source]){favor
 /* --- 0.2.6: «сейчас играет» с временем и перемоткой в «Избранном» --- */
 function favoriteNowData(){
   const duration=playbackDuration();
-  const position=Number(audio.currentTime)||0;
+  const position=playbackPosition();
   return {position,duration};
 }
 function favoriteNowCover(){
@@ -98,7 +98,7 @@ document.addEventListener('click',e=>{
   if(e.target.closest('#favNowOpen,#favNowOpenTitle,#favNowBig')){if(typeof openFocus==='function'&&current)openFocus()}
 },true);
 document.addEventListener('input',e=>{if(e.target.id!=='favNowSeek')return;favoriteNowSeeking=true;const {duration}=favoriteNowData();const clock=$('#favNowClock');if(clock)clock.textContent=`${fmt((Number(e.target.value)/1000)*(duration||0))} / ${fmt(duration)}`});
-document.addEventListener('change',e=>{if(e.target.id!=='favNowSeek')return;const {duration}=favoriteNowData();audio.currentTime=(Number(e.target.value)/1000)*(duration||0);favoriteNowSeeking=false;updateFavoriteNow(true)});
+document.addEventListener('change',e=>{if(e.target.id!=='favNowSeek')return;const {duration}=favoriteNowData();seekTrack((Number(e.target.value)/1000)*(duration||0));favoriteNowSeeking=false;updateFavoriteNow(true)});
 document.addEventListener('pointerup',()=>{if(favoriteNowSeeking){favoriteNowSeeking=false;setTimeout(()=>updateFavoriteNow(true),60)}});
 
 

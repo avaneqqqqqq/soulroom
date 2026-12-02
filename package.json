@@ -1,6 +1,6 @@
 {
   "name": "soulroom",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "type": "module",
   "description": "Музыка из твоих сервисов в одном пространстве",
@@ -10,7 +10,7 @@
     "test": "node --check dist/app.js && node server/selftest.mjs",
     "dist:win": "node tools/ensure-ffmpeg.cjs && electron-builder --win nsis --x64 --publish never",
     "release:win": "node tools/publish-release.cjs",
-    "test:release": "node --test server/player-regressiontest.mjs server/eqtest.mjs server/experiencetest.mjs server/spotify-usertest.mjs server/auth-capturetest.mjs server/auth-sessiontest.mjs server/update-uitest.mjs server/settings-persisttest.mjs server/soundcloudmediatest.mjs server/discovery-cliptest.mjs server/peer-bridgetest.mjs server/netdirecttest.mjs server/ui-integrationtest.cjs server/desktop-porttest.cjs server/likes-pagingtest.mjs server/favoritestest.mjs server/yandex-dnstest.mjs server/wave-clienttest.mjs server/session-streamtest.mjs server/stream-recoverytest.mjs server/navigationtest.mjs server/translatetest.mjs server/soundcloud-browsertest.mjs server/lyricsnetworktest.mjs server/durationtest.mjs server/import-listtest.mjs"
+    "test:release": "node --test server/player-regressiontest.mjs server/eqtest.mjs server/experiencetest.mjs server/spotify-usertest.mjs server/auth-capturetest.mjs server/auth-sessiontest.mjs server/update-uitest.mjs server/settings-persisttest.mjs server/soundcloudmediatest.mjs server/discovery-cliptest.mjs server/peer-bridgetest.mjs server/netdirecttest.mjs server/ui-integrationtest.cjs server/desktop-porttest.cjs server/likes-pagingtest.mjs server/favoritestest.mjs server/yandex-dnstest.mjs server/wave-clienttest.mjs server/session-streamtest.mjs server/stream-recoverytest.mjs server/navigationtest.mjs server/translatetest.mjs server/soundcloud-browsertest.mjs server/lyricsnetworktest.mjs server/durationtest.mjs server/import-listtest.mjs server/seektest.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

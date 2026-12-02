@@ -1,10 +1,7 @@
-# soulroom 0.3.3
+# soulroom 0.3.4
 
-- SoundCloud shows the full catalog duration from the first click, including both progress bars, seeking, keyboard navigation and optional fades. A partial HLS fragment no longer defines the song's length.
-- Favorites from connected services load to completion in the background without scrolling. Lists keep their order and the UI renders additional rows as needed without limiting the loaded library.
-- Import metadata without signing in to soulroom's provider connection: CSV, JSON, TXT, pasted artist/title lists and accessible SoundCloud profile likes links. The import preview reports duplicates and skipped rows, and can save to a playlist or soulroom favorites. Private libraries still require account access or a user-provided export. Spotify links that require authorization offer the file/list alternative.
-- SoundCloud playlist imports hydrate missing metadata and no longer silently stop at 300 tracks. Authenticated Spotify playlist imports also continue past 300.
-- The equalizer close icon stays centered in a sticky header. Shared dialog bounds and queue placement follow the current viewport. Native window minimum size now adapts to smaller/high-DPI displays.
-- Verified with 110 automated tests and 56 muted Electron layout scenarios across window sizes and zoom factors. Physical multi-monitor switching still needs feedback on the user's actual display setup.
-
-Imported files contain track metadata, not audio files. Playback remains subject to each source's availability; unavailable entries can be matched through the track's search-alternative action.
+- Seeking SoundCloud for the first time prepares a complete, range-capable MP3 and resumes at the requested position instead of relying on the first streamed fragment.
+- Rapid seeks update one pending target. Paused playback stays paused; changing tracks cancels old seek listeners; failed preparation never automatically starts at zero.
+- The lower bar, full player, favorites, lyric-line clicks, keyboard navigation and evening resume use the same seek coordinator. Automatic stream recovery also requests seekable SoundCloud media when restoring a nonzero position.
+- Audio conversion handles an early pipe closure safely.
+- Verified with 114 automated tests and muted native Electron playback: a first 3.03-second fragment was replaced with a 20.04-second file, resumed at 12.5 seconds, and a paused seek stayed paused.

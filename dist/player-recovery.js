@@ -44,7 +44,7 @@ function animateProgress(){
   if(audio.paused||audio.ended||document.hidden)return;
   const fullDuration=playbackDuration();
   if(fullDuration>0){
-    const value=Math.max(0,Math.min(1000,1000*audio.currentTime/fullDuration));
+    const value=Math.max(0,Math.min(1000,1000*playbackPosition()/fullDuration));
     $('#seek').value=value;
     if(focusOpen)$('#focusSeek').value=value;
   }

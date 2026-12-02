@@ -2,12 +2,12 @@
  let timer=0,attempts=0,track=null,reloading=false;
  const cancel=()=>{clearTimeout(timer);timer=0};
  function recover(){
-  cancel();if(!current||current.source==='local'||audio.ended||reloading||attempts>=2)return;
+  cancel();if(typeof pendingSeek!=='undefined'&&pendingSeek)return;if(!current||current.source==='local'||audio.ended||reloading||attempts>=2)return;
   if(track!==current.id){track=current.id;attempts=0}
   const id=current.id,position=Number(audio.currentTime)||0,wasPlaying=!audio.paused;
   const url=new URL(audio.currentSrc||audio.src,location.href);if(url.origin!==location.origin||!url.pathname.startsWith('/api/stream/'))return;
   reloading=true;attempts++;url.searchParams.set('recover',Date.now());
-  if(current.source==='soundcloud'&&[3,4].includes(audio.error?.code))url.searchParams.set('aac','0');
+  if(current.source==='soundcloud'&&(position>0||[3,4].includes(audio.error?.code))){url.searchParams.set('aac','0');url.searchParams.set('seek','1')}
   const ready=()=>{if(current?.id!==id)return;audio.currentTime=position;if(wasPlaying)audio.play().catch(()=>{});reloading=false};
   audio.addEventListener('loadedmetadata',ready,{once:true});
   audio.src=url.href;audio.load();
