@@ -42,8 +42,9 @@ for(const slider of [$('#seek'),$('#focusSeek')])if(slider)slider.step='any';
 function animateProgress(){
   progressFrame=0;
   if(audio.paused||audio.ended||document.hidden)return;
-  if(Number.isFinite(audio.duration)&&audio.duration>0){
-    const value=1000*audio.currentTime/audio.duration;
+  const fullDuration=playbackDuration();
+  if(fullDuration>0){
+    const value=Math.max(0,Math.min(1000,1000*audio.currentTime/fullDuration));
     $('#seek').value=value;
     if(focusOpen)$('#focusSeek').value=value;
   }

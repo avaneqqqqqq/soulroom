@@ -62,7 +62,7 @@ if (port !== uiPort) {
   });
 }
 const area=screen.getPrimaryDisplay().workAreaSize;
-const win=new BrowserWindow({width:Math.min(1600,area.width-80),height:Math.min(1040,area.height-80),minWidth:760,minHeight:600,show:false,backgroundColor:'#151716',autoHideMenuBar:true,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,preload:path.join(__dirname,'preload.cjs')}});
+const win=new BrowserWindow({width:Math.min(1600,area.width-80),height:Math.min(1040,area.height-80),minWidth:Math.min(760,area.width),minHeight:Math.min(600,area.height),show:false,backgroundColor:'#151716',autoHideMenuBar:true,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,preload:path.join(__dirname,'preload.cjs')}});
 mainWindow=win;
 if(app.isPackaged)app.setAsDefaultProtocolClient('soulroom');
 receiveBrowserAuth=async url=>{try{const r=await fetch(backendOrigin+'/api/soundcloud/browser-callback',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url})});if(!r.ok)throw Error('callback');win.webContents.send('auth:changed',{source:'soundcloud',saved:true});win.webContents.send('auth:progress',{source:'soundcloud',stage:'connected',message:'Вход через браузер завершён.'})}catch{win.webContents.send('auth:progress',{source:'soundcloud',stage:'error',message:'Не удалось завершить вход через браузер. Начни вход из soulroom снова.'})}};
@@ -98,6 +98,8 @@ function fitWindowToDisplay(){
   const work=screen.getDisplayMatching(mainWindow.getBounds()).workArea;
   const bounds=mainWindow.getBounds();
   const key=workKey(work);
+  // A high-DPI or smaller monitor can have less space than the original minimum.
+  win.setMinimumSize(Math.min(760,work.width),Math.min(600,work.height));
   const displayChanged=key!==lastWorkKey;
   lastWorkKey=key;
   if(!fitsInside(bounds,work)){

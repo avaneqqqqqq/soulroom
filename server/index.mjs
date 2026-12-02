@@ -1229,6 +1229,13 @@ function reasonMessage(reason) {
     return;
   }
 
+  if(route[0]==='public-library'&&req.method==='GET'){
+    let target;try{target=new URL(url.searchParams.get('url')||'')}catch{throw badRequest('Нужна ссылка на профиль SoundCloud')}
+    if(target.protocol!=='https:'||!['soundcloud.com','www.soundcloud.com'].includes(target.hostname)||target.username||target.password||target.port||!/^\/[a-zA-Z0-9_-]+(?:\/likes)?\/?$/.test(target.pathname)||/^\/(you|discover|search)(?:\/|$)/.test(target.pathname))throw badRequest('Нужна публичная ссылка SoundCloud вида soundcloud.com/имя/likes');
+    const owner=target.origin+'/'+target.pathname.split('/')[1];
+    const result=await providers.soundcloud.publicLikesPage(100,String(url.searchParams.get('cursor')||'').slice(0,512),owner);
+    sendJson(res,200,{...result,source:'soundcloud',title:'Избранное SoundCloud',message:result.reason?'SoundCloud не открыл этот список без входа. Можно перенести CSV, JSON или вставленный список.':null});return;
+  }
   if (route[0] === 'playlists') {
     if(route[1]==='import'&&req.method==='POST'){
       const body=await readJson(req);let u;try{u=new URL(String(body?.url||''))}catch{throw badRequest('Нужна ссылка на плейлист')}

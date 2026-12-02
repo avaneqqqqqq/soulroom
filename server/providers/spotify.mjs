@@ -425,7 +425,7 @@ export async function playlists() {
 export async function playlistTracks(playlistId) {
   if(!hasUserSession())return {items:[],reason:'NO_TOKEN'};
   const id=String(playlistId).replace(/^spotify:/,'');if(!/^[a-zA-Z0-9]{10,64}$/.test(id))return {items:[],reason:'BAD_ID'};
-  const items=[];let endpoint='items';for(let offset=0;offset<300;offset+=50){let d;try{d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}catch(e){if(offset===0&&endpoint==='items'&&e.code==='NOT_FOUND'){endpoint='tracks';d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}else throw e}items.push(...(d.items||[]).map(x=>x.item||x.track).filter(x=>x?.id&&x.type!=='episode').map(mapTrack));if(!d.next)break}return {items};
+  const items=[];let endpoint='items';for(let offset=0;;offset+=50){let d;try{d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}catch(e){if(offset===0&&endpoint==='items'&&e.code==='NOT_FOUND'){endpoint='tracks';d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}else throw e}items.push(...(d.items||[]).map(x=>x.item||x.track).filter(x=>x?.id&&x.type!=='episode').map(mapTrack));if(!d.next||!d.items?.length)break}return {items};
 }
 
 

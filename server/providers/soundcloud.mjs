@@ -1053,7 +1053,7 @@ export async function likesPage(limit = 100, cursor = '', profileUrl = '') {
     .filter(Boolean);
 
   // со входом профиль и ключ не нужны: лайки берём по id вошедшего пользователя
-  if (oauthToken()) {
+  if (oauthToken() && !profileUrl) {
     try {
       const me = await apiJson('/me', { limit: 1 });
       if (!me || !me.id) return { items: [], reason: 'SESSION_EXPIRED' };
@@ -1070,6 +1070,7 @@ export async function likesPage(limit = 100, cursor = '', profileUrl = '') {
     }
   }
 
+  if (!permanents.length && profileUrl && !oauthToken()) { const discovered=await getClientId().catch(()=>null);if(discovered)permanents.push(discovered); }
   if (!permanents.length && !oauthToken()) return { items: [], reason: 'NO_CLIENT_ID' };
   const clientId = permanents[0];
 
@@ -1146,25 +1147,17 @@ export async function playlists(options = {}) {
 }
 
 /** Треки плейлиста SoundCloud: id вида soundcloud:<playlistId>. */
-export async function playlistTracks(playlistId, limit = 300) {
-  const permanents = [configuredClientId, process.env.SOUNDCLOUD_CLIENT_ID]
-    .map((value) => String(value || '').trim())
-    .filter(Boolean);
-  if (!permanents.length && !oauthToken()) return { items: [], reason: 'NO_CLIENT_ID' };
-
-  const size = clampInt(limit, 300, 1, 500);
-  const id = String(playlistId || '').replace(/^soundcloud:/, '');
-  if (!/^\d+$/.test(id)) return { items: [], reason: 'BAD_ID' };
-
-  try {
-    const data = oauthToken()
-      ? await apiJson(`/playlists/${id}`)
-      : parseApiResponse(await callApi(`/playlists/${id}`, {}, permanents[0]));
-    const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
-    return { items: tracks.filter((raw) => raw && raw.id).map(mapTrack).slice(0, size) };
-  } catch (err) {
-    return { items: [], reason: /HTTP 40[13]/.test(String(err?.message)) ? 'CLIENT_ID_REJECTED' : 'UPSTREAM' };
-  }
+export async function playlistTracks(playlistId,limit=Infinity){
+ const id=String(playlistId||'').replace(/^soundcloud:/,'');if(!/^\d+$/.test(id))return {items:[],reason:'BAD_ID'};
+ const key=configuredClientId||process.env.SOUNDCLOUD_CLIENT_ID||'';
+ const read=async(path,params)=>!oauthToken()&&key?parseApiResponse(await callApi(path,params,key)):apiJson(path,params);
+ const data=await read('/playlists/'+id),raw=(Array.isArray(data.tracks)?data.tracks:[]).filter(t=>t?.id);
+ if(Number(data.track_count)>raw.length)throw fail('UPSTREAM','SoundCloud вернул неполный список. Попробуй экспорт в CSV или JSON.');
+ const selected=raw.slice(0,Number.isFinite(limit)?Math.max(1,Math.trunc(limit)):raw.length),byId=new Map(selected.filter(t=>t.title).map(t=>[String(t.id),t]));
+ const missing=selected.filter(t=>!t.title).map(t=>String(t.id));
+ for(let offset=0;offset<missing.length;offset+=50){const full=await read('/tracks',{ids:missing.slice(offset,offset+50).join(',')});for(const t of Array.isArray(full)?full:full.collection||[])if(t?.id&&t.title)byId.set(String(t.id),t)}
+ if(selected.some(t=>!byId.has(String(t.id))))throw fail('UPSTREAM','Не удалось получить все названия треков SoundCloud. Повтори перенос.');
+ return {items:selected.map(t=>mapTrack(byId.get(String(t.id)))),title:data.title};
 }
 
 export async function resolvePlaylist(url){
@@ -1695,3 +1688,5 @@ export async function artistCatalog(name,id,cursor) {
 }
 
 export async function likes(limit=100,profileUrl=''){const items=[];let cursor='';do{const page=await likesPage(Math.min(100,limit-items.length),cursor,profileUrl);if(page.reason)return {...page,items};items.push(...page.items);if(page.nextCursor===cursor)break;cursor=page.nextCursor}while(cursor&&items.length<limit);return {items:items.slice(0,limit)}}
+
+export async function publicLikesPage(limit,cursor,profileUrl){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(new DOMException('Public library deadline','TimeoutError')),20000);try{return await requestScope.run({signal:controller.signal,budget:{requests:0}},()=>likesPage(limit,cursor,profileUrl))}finally{clearTimeout(timer);controller.abort()}}

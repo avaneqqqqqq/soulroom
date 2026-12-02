@@ -1,15 +1,10 @@
-# soulroom 0.3.2
+# soulroom 0.3.3
 
-- SoundCloud playback first resolves audio using the saved account session, without waiting for web client key scraping.
-- Public SoundCloud media and artwork can use an enabled, reachable local Windows system proxy in automatic mode. Other services and account authorization retain their existing routes. No VPN settings are changed.
-- The default lyrics backdrop is transparent again. The initial unintended 15% setting is migrated to zero; custom values are preserved. Optional dimming applies only to lyrics.
-- Removed the extra header settings button; its settings remain under Appearance.
-- Optional SoundCloud browser OAuth supports PKCE and a registered callback protocol. Application credentials are configured locally and are not distributed. SoundCloud currently requires Artist Pro to register an application; existing embedded login remains the default and needs no API app registration.
+- SoundCloud shows the full catalog duration from the first click, including both progress bars, seeking, keyboard navigation and optional fades. A partial HLS fragment no longer defines the song's length.
+- Favorites from connected services load to completion in the background without scrolling. Lists keep their order and the UI renders additional rows as needed without limiting the loaded library.
+- Import metadata without signing in to soulroom's provider connection: CSV, JSON, TXT, pasted artist/title lists and accessible SoundCloud profile likes links. The import preview reports duplicates and skipped rows, and can save to a playlist or soulroom favorites. Private libraries still require account access or a user-provided export. Spotify links that require authorization offer the file/list alternative.
+- SoundCloud playlist imports hydrate missing metadata and no longer silently stop at 300 tracks. Authenticated Spotify playlist imports also continue past 300.
+- The equalizer close icon stays centered in a sticky header. Shared dialog bounds and queue placement follow the current viewport. Native window minimum size now adapts to smaller/high-DPI displays.
+- Verified with 110 automated tests and 56 muted Electron layout scenarios across window sizes and zoom factors. Physical multi-monitor switching still needs feedback on the user's actual display setup.
 
-Browser OAuth registration and limitations: BROWSER-LOGIN.md.
-## Listening console and karaoke
-
-- Reworked the bottom console into consistent track, transport, sound, view, and session groups, with responsive layouts for narrow windows.
-- Cover-only mode and mini-player are now one-click icons in the bottom console, including the expanded player. Removed their duplicate switches from Appearance.
-- Karaoke sources with real word timings take priority over a slightly faster line-timed result, with a bounded 1.2-second grace period and a fresh cache version. The text panel labels available word timing explicitly.
-- Verified with 104 automated tests, full-track SoundCloud decoding, and muted Electron interface checks from 760 to 1600 pixels wide.
+Imported files contain track metadata, not audio files. Playback remains subject to each source's availability; unavailable entries can be matched through the track's search-alternative action.
