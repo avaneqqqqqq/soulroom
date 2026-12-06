@@ -78,5 +78,23 @@ const tick=async()=>{for(let i=0;i<12;i++)await new Promise(r=>setImmediate(r))}
  assert.ok(d.querySelector('[data-now-cover="playing"]'));click('#dismissTrack');assert.equal(d.querySelector('audio').paused,true);assert.ok(!d.querySelector('[data-now-cover="playing"]'));
  assert.equal(d.querySelector('#openExtras'),null);click('nav [data-page=appearance]');await tick();click('.player [data-mini-toggle]');assert.equal(d.body.dataset.mini,'true');click('#restoreFullPlayer');assert.equal(d.body.dataset.mini,'false');const lyricSize=d.querySelector('#view [data-extra="lyricsSize"]');lyricSize.value='42';lyricSize.dispatchEvent(new w.Event('input',{bubbles:true}));assert.equal(d.documentElement.style.getPropertyValue('--lyric-size'),'42px');assert.equal(d.documentElement.style.getPropertyValue('--lyric-panel'),'0%');
  click('[data-page="favorites"]');click('[data-favorite-mode="playlists"]');click('#openPlaylistImport');const listText=d.querySelector('#trackListText');listText.value='Artist — Imported first\nArtist — Imported second';d.querySelector('#offlineImportForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));assert.match(d.querySelector('#offlineImportPreview').textContent,/2 треков/);click('#commitOfflineImport');assert.equal(d.querySelectorAll('#playlistTracks [data-track]').length,2);
- assert.equal(errors.length,0,errors.join('\n'));console.log('PASS: complete UI initialization, real-cover routing, source defaults, mood chooser, wave, large player, lyric seeking, heart, automatic clip, EQ speed/bands, EQ panel idempotence, CORS audio, no auto-ducking, limiter, A/B, playlists and import. No real audio or browser used.');
+ click('[data-page="connections"]');await tick();
+ assert.match(d.querySelector('.connection-guide').textContent,/127\.0\.0\.1\/spotify-callback/);
+ assert.match(d.querySelector('.connection-guide').textContent,/PKCE/);
+ const beforeTransferFetch=w.fetch;
+ let failSecond=true;
+ w.fetch=async(url,options)=>{const u=new URL(url,w.location.href);let data;
+  if(u.pathname==='/api/playlists/spotify')data={items:[{id:'spotify:first',title:'First list',trackCount:2},{id:'spotify:second',title:'Second list',trackCount:2}]};
+  else if(u.pathname==='/api/playlists/spotify/spotify%3Afirst')data={items};
+  else if(u.pathname==='/api/playlists/spotify/spotify%3Asecond')data=failSecond?{error:'UPSTREAM',message:'Fixture temporary failure'}:{items};
+  else return beforeTransferFetch(url,options);
+  return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}})
+ };
+ const playlistsBefore=evalPage('ownPlaylists.length');
+ click('[data-spotify-copy-playlists]');await tick();assert.equal(d.querySelectorAll('[data-spotify-playlist]').length,2);
+ click('[data-run-spotify-transfer]');await tick();assert.equal(evalPage('ownPlaylists.length'),playlistsBefore+1);assert.equal(d.querySelector('[data-spotify-playlist="0"]').disabled,true);assert.match(d.querySelector('#spotifyTransferStatus').textContent,/Не удалось: 1/);
+ failSecond=false;click('[data-run-spotify-transfer]');await tick();assert.equal(evalPage('ownPlaylists.length'),playlistsBefore+2);click('[data-close-spotify-transfer]');w.fetch=beforeTransferFetch;
+ click('[data-spotify-copy-likes]');await tick();assert.match(d.querySelector('#spotifyTransferNotice').textContent,/перенесено треков/);
+ click('[data-library-file]');const exported={playlists:[{name:'Export first',items:[{track:{trackName:'Song one',artistName:'Artist'}}]},{name:'Export second',items:[{track:{trackName:'Song two',artistName:'Artist'}}]}]};d.querySelector('#trackListText').value=JSON.stringify(exported);d.querySelector('#offlineImportForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));assert.equal(d.querySelector('#offlineImportDestination').value,'structure');click('#commitOfflineImport');assert.equal(d.querySelectorAll('#playlistTracks [data-track]').length,1);assert.equal(evalPage('ownPlaylists.at(-1).title'),'Export second');
+ assert.equal(errors.length,0,errors.join('\n'));console.log('PASS: complete UI initialization, real-cover routing, source defaults, mood chooser, wave, large player, lyric seeking, heart, automatic clip, EQ speed/bands, EQ panel idempotence, CORS audio, no auto-ducking, limiter, A/B, playlists, Spotify selected transfers/retry without duplicates, likes copy and structured file import. No real audio or browser used.');
 }finally{dom.window.close()}})().catch(e=>{console.error(e.stack);process.exitCode=1});

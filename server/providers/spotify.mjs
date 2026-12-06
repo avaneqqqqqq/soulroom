@@ -419,13 +419,32 @@ export const _debug = {
  */
 export async function playlists() {
   if(!hasUserSession())return {items:[],reason:'NO_TOKEN'};
-  const items=[];for(let offset=0;offset<300;offset+=50){const d=await apiJson('/me/playlists',{limit:50,offset});items.push(...(d.items||[]).filter(p=>p?.id).map(p=>({id:'spotify:'+p.id,source:'spotify',title:p.name||'Плейлист',trackCount:p.items?.total??p.tracks?.total??0,cover:p.images?.[0]?.url||null})));if(!d.next)break}return {items};
+  const items=[];
+  for(let offset=0;offset<=100000;){
+    const d=await apiJson('/me/playlists',{limit:50,offset}),rows=d.items||[];
+    items.push(...rows.filter(p=>p?.id).map(p=>({id:'spotify:'+p.id,source:'spotify',title:p.name||'Плейлист',trackCount:p.items?.total??p.tracks?.total??0,cover:p.images?.[0]?.url||null})));
+    if(!d.next) return {items};
+    if(!rows.length) throw fail('UPSTREAM','Spotify вернул пустую страницу с продолжением. Повтори загрузку плейлистов.');
+    offset+=rows.length;
+  }
+  throw fail('UPSTREAM','Spotify достиг предела страниц API. Используй экспорт библиотеки для оставшихся плейлистов.');
 }
 
 export async function playlistTracks(playlistId) {
   if(!hasUserSession())return {items:[],reason:'NO_TOKEN'};
   const id=String(playlistId).replace(/^spotify:/,'');if(!/^[a-zA-Z0-9]{10,64}$/.test(id))return {items:[],reason:'BAD_ID'};
-  const items=[];let endpoint='items';for(let offset=0;;offset+=50){let d;try{d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}catch(e){if(offset===0&&endpoint==='items'&&e.code==='NOT_FOUND'){endpoint='tracks';d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}else throw e}items.push(...(d.items||[]).map(x=>x.item||x.track).filter(x=>x?.id&&x.type!=='episode').map(mapTrack));if(!d.next||!d.items?.length)break}return {items};
+  const items=[];let endpoint='items';
+  for(let offset=0;offset<=100000;){
+    let d;
+    try{d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}
+    catch(e){if(offset===0&&endpoint==='items'&&e.code==='NOT_FOUND'){endpoint='tracks';d=await apiJson(`/playlists/${id}/${endpoint}`,{limit:50,offset})}else throw e}
+    const rows=d.items||[];
+    items.push(...rows.map(x=>x?.item||x?.track).filter(x=>x?.id&&x.type!=='episode').map(mapTrack));
+    if(!d.next)return {items};
+    if(!rows.length)throw fail('UPSTREAM','Spotify вернул пустую страницу с продолжением. Плейлист не перенесён: повтори попытку.');
+    offset+=rows.length;
+  }
+  throw fail('UPSTREAM','Spotify достиг предела страниц API. Используй экспорт этого плейлиста.');
 }
 
 

@@ -242,7 +242,7 @@ const MIME = {
 /* -------------------------------- статика -------------------------------- */
 
 const PLACEHOLDER = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<title>labsoul — интерфейс собирается</title>
+<title>soulroom — интерфейс собирается</title>
 <style>
   :root{color-scheme:dark}
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0b0f;color:#e8e8ee;
@@ -253,7 +253,7 @@ const PLACEHOLDER = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
   ul{padding-left:20px;color:#b9b9c6}
   .k{color:#ffd23f}
 </style></head><body><div class="card">
-  <h1>labsoul: сервер работает</h1>
+  <h1>soulroom: сервер работает</h1>
   <p>Каталог <code>web/</code> пока пуст — интерфейс ещё собирается. API уже живое:</p>
   <ul>
     <li><span class="k">GET</span> /api/status — какие источники подключены</li>
@@ -1686,8 +1686,8 @@ dpi.configure();
 loadProviders()
   .then(() => {
     server.listen(PORT, '127.0.0.1', () => {
-      store.log(`labsoul запущен: http://127.0.0.1:${PORT}`);
-      process.stdout.write(`\n  labsoul: http://127.0.0.1:${PORT}\n\n`);
+      store.log(`soulroom запущен: http://127.0.0.1:${PORT}`);
+      process.stdout.write(`\n  soulroom: http://127.0.0.1:${PORT}\n\n`);
 
             /*
        * Прогрев соединений через обход.
@@ -1741,7 +1741,7 @@ loadProviders()
     store.log('Ошибка загрузки провайдеров:', err?.message || err);
     // даже без провайдеров интерфейс должен открыться
     server.listen(PORT, '127.0.0.1', () => {
-      process.stdout.write(`\n  labsoul: http://127.0.0.1:${PORT}\n\n`);
+      process.stdout.write(`\n  soulroom: http://127.0.0.1:${PORT}\n\n`);
     });
   });
 

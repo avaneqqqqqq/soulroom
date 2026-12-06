@@ -9,3 +9,16 @@ test('playlists use current user and import paginated items with modern Spotify 
 test('invalid or expired callback state never exchanges tokens',async()=>{let calls=0;globalThis.fetch=async()=>{calls++;return Response.json({})};await assert.rejects(auth.completeLogin(new URLSearchParams({state:'wrong',code:'fake'})),{code:'AUTH_FAILED'});assert.equal(calls,0)});
 
 test('saved library continues beyond 300 without downloading previous pages',async()=>{let offsets=[];globalThis.fetch=async url=>{const u=new URL(url),offset=+u.searchParams.get('offset');offsets.push(offset);return Response.json({items:[{added_at:'2026-01-01',track:{id:'a'.repeat(22),name:'Saved',artists:[],album:{images:[]}}}],total:501,next:null})};const provider=await import('./providers/spotify.mjs');const page=await provider.likesPage(100,'500');assert.deepEqual(offsets,[500]);assert.equal(page.items.length,1);assert.equal(page.nextCursor,null);assert.equal(page.items[0].likedAt,'2026-01-01')});
+
+test('playlist enumeration continues beyond 300 and uses actual short-page offsets',async()=>{
+ const provider=await import('./providers/spotify.mjs'),offsets=[];
+ globalThis.fetch=async url=>{const offset=+new URL(url).searchParams.get('offset');offsets.push(offset);const size=Math.min(17,351-offset);return Response.json({items:Array.from({length:size},(_,i)=>({id:String(offset+i).padStart(22,'0'),name:'List '+(offset+i)})),next:offset+size<351?'next':null})};
+ const d=await provider.playlists();assert.equal(d.items.length,351);assert.equal(offsets[1],17);assert.equal(d.items.at(-1).title,'List 350');
+});
+
+test('playlist import counts null/episode entries for paging and rejects incomplete responses',async()=>{
+ const provider=await import('./providers/spotify.mjs'),offsets=[];
+ globalThis.fetch=async url=>{const offset=+new URL(url).searchParams.get('offset');offsets.push(offset);return Response.json({items:offset?[{item:{id:'b'.repeat(22),name:'Second',artists:[]}}]:[{item:{id:'a'.repeat(22),name:'First',artists:[]}},{item:null},{item:{id:'e'.repeat(22),type:'episode'}}],next:offset?null:'next'})};
+ const d=await provider.playlistTracks('a'.repeat(22));assert.equal(d.items.length,2);assert.deepEqual(offsets,[0,3]);
+ globalThis.fetch=async()=>Response.json({items:[],next:'next'});await assert.rejects(provider.playlistTracks('a'.repeat(22)),/пустую страницу/);
+});

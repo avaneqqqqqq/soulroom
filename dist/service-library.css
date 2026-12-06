@@ -1,0 +1,11 @@
+.service-library{margin-block:24px;padding-top:24px;border-top:1px solid var(--border, #ffffff1a)}
+.service-library-heading{max-width:64ch}.service-library h4{font-size:clamp(22px,2.4vw,32px);line-height:1.15;letter-spacing:-.04em;margin:10px 0}
+.service-library-actions,.spotify-transfer-tools{display:flex;flex-wrap:wrap;gap:8px;margin-block:16px}
+.connection-guide{padding:16px 0}.connection-guide summary{cursor:pointer;font-weight:650;color:var(--accent);padding-block:8px}.connection-guide ol{padding-left:22px;display:grid;gap:14px;line-height:1.65}.connection-guide code{display:inline-block;max-width:100%;overflow-wrap:anywhere;white-space:normal;padding:4px 8px;border-radius:6px;background:#8881}.connection-guide a{color:var(--accent);overflow-wrap:anywhere}
+.spotify-transfer-dialog{width:min(720px,calc(100vw - 32px));max-height:calc(100dvh - 32px);box-sizing:border-box;overflow:auto;padding:clamp(18px,3vw,32px);scrollbar-width:thin;scrollbar-color:var(--accent) transparent}
+.spotify-transfer-dialog h2{font-size:clamp(25px,3vw,38px);line-height:1.1;letter-spacing:-.045em;margin-block:20px}
+.spotify-transfer-dialog .quick-dialog-head{position:sticky;top:0;z-index:2;background:var(--panel,var(--bg,#141918));padding-block:8px}
+.spotify-transfer-row{display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,140px);align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--border,#ffffff18)}
+.spotify-transfer-row input{width:18px;height:18px;accent-color:var(--accent)}.spotify-transfer-row strong,.spotify-transfer-row small{display:block;overflow-wrap:anywhere}.spotify-transfer-row small{opacity:.6;margin-top:5px}.spotify-transfer-row [role=status]{font-size:12px;overflow-wrap:anywhere;color:var(--accent)}
+.spotify-transfer-footer{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin-top:24px;position:sticky;bottom:0;padding:16px 0;background:var(--panel,var(--bg,#141918));z-index:2}.spotify-transfer-footer span{font-size:12px;opacity:.6}
+@media(max-width:600px){.spotify-transfer-row{grid-template-columns:20px minmax(0,1fr)}.spotify-transfer-row [role=status]{grid-column:2}.service-library-actions>button{flex:1 1 160px}}

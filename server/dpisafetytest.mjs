@@ -175,57 +175,21 @@ try {
     assert.equal((await dpi.probe()).ok, true);
     assert.equal(cancelled, 4);
   });
-  await asyncTest('UI cancel, close and invalid selections never submit mutation', async () => {
-    let posts = 0;
-    let confirmCalls = 0;
-    let promptResult = null;
-    let agreed = false;
-    const candidates = editor.inspect().filter((entry) => entry.missingDomains.length);
-    candidates.push({ ...candidates[0], file: candidates[0].file + '-second' });
-    const context = vm.createContext({ console, setTimeout, clearTimeout,
-      window: { prompt: () => promptResult, confirm: () => { confirmCalls++; return agreed; } },
-      toast() {}, autoFixDpiRequest: async () => ({ folders: candidates, results: [] }),
-      applyDpi: async () => { posts++; return { ok: true }; } });
-    vm.runInContext(stripImports(fs.readFileSync(path.join(here, '../web/js/screens/sources.js'), 'utf8')) +
-      '\nglobalThis.test = { autoFixDpi, confirmDomains };', context);
-    for (const answer of [null, '', '0', '999', 'invalid']) {
-      promptResult = answer;
-      await context.test.autoFixDpi();
-    }
-    assert.equal(posts, 0);
-    assert.equal(confirmCalls, 0);
-    promptResult = '1';
-    await context.test.autoFixDpi();
-    assert.equal(posts, 0);
-    agreed = true;
-    const chosen = await context.test.confirmDomains({ folders: candidates });
-    assert.equal(chosen.target, candidates[0].file);
-    assert.deepEqual([...chosen.domains], candidates[0].missingDomains);
-    assert.equal(chosen.revision, candidates[0].revision);
+  await asyncTest('current API diagnostics stay read-only and apply requires POST', async () => {
+    let response, repairs=0;
+    const source=fs.readFileSync(path.join(here,'index.mjs'),'utf8');
+    const context=vm.createContext({URL,PROVIDER_NAMES:[],readJson:async()=>({}),sendJson:(_r,status,data)=>{response={status,data}},badRequest:m=>Error(m),dpiauto:{inspect:async()=>({readOnly:true}),repair:async()=>{repairs++;return {ok:false}}}});
+    vm.runInContext(source.slice(source.indexOf('async function handleApi('),source.indexOf('/* -------------------------------- сервер')),context);
+    await context.handleApi({method:'GET'},{},new URL('http://127.0.0.1/api/dpi/check?force=1&apply=1'));
+    assert.equal(response.data.readOnly,true);assert.equal(repairs,0);
+    await context.handleApi({method:'GET'},{},new URL('http://127.0.0.1/api/dpi/apply'));
+    assert.equal(response.status,405);assert.equal(repairs,0);
   });
-  await asyncTest('client default diagnostics GET; mutation POST includes complete consent', async () => {
-    const calls = [];
-    const context = vm.createContext({ console, setTimeout, clearTimeout, AbortController,
-      fetch: async (url, options) => { calls.push({ url, ...options }); return { ok: true, text: async () => '{"ok":true}' }; } });
-    vm.runInContext(stripImports(fs.readFileSync(path.join(here, '../web/js/api.js'), 'utf8')) +
-      '\nglobalThis.test = { autoFixDpiRequest, applyDpi };', context);
-    await context.test.autoFixDpiRequest({ apply: true, force: true });
-    assert.equal(calls[0].url, '/api/dpi/check');
-    assert.equal(calls[0].method, 'GET');
-    await context.test.applyDpi();
-    assert.equal(calls.length, 1);
-    const consent = payload(editor.inspect()[1]);
-    await context.test.applyDpi(consent);
-    assert.equal(calls[1].method, 'POST');
-    assert.equal(calls[1].url, '/api/dpi/apply');
-    assert.deepEqual(JSON.parse(calls[1].body), consent);
-  });
-  test('autofix and sign-in contain no bypass starts or list repair calls', () => {
-    const autofix = fs.readFileSync(path.join(here, 'autofix.mjs'), 'utf8');
-    assert.doesNotMatch(autofix, /startBypass|dpiauto\.repair|addDomainsToZapret/);
-    const sources = fs.readFileSync(path.join(here, '../web/js/screens/sources.js'), 'utf8');
-    assert.doesNotMatch(sources, /startBypassRequest|autoEnableBypass|MutationObserver/);
-    assert.doesNotMatch(fs.readFileSync(path.join(here, 'dpiwatcher.mjs'), 'utf8'), /taskkill|child_process|spawn\(/);
+  test('current sign-in and connection UI never start a system bypass automatically', () => {
+    const autofix=fs.readFileSync(path.join(here,'autofix.mjs'),'utf8');
+    assert.doesNotMatch(autofix,/startBypass|dpiauto\.repair|addDomainsToZapret/);
+    for(const file of ['personalization.js','service-library.js','browser-auth.js','connection-recovery.js'])assert.doesNotMatch(fs.readFileSync(path.join(here,'../dist',file),'utf8'),/dpi\/start|dpi\/apply/);
+    assert.doesNotMatch(fs.readFileSync(path.join(here,'dpiwatcher.mjs'),'utf8'),/taskkill|child_process|spawn\(/);
   });
   console.log(`Passed ${tests} isolated safety checks.`);
 } finally {
